@@ -1,27 +1,42 @@
 import pandas as pd
 import streamlit as st
 
-from scanner_app.db import get_conn
+from scanner_app.db import get_conn, sesion_lectura
 from scanner_app.repository import master_repo
+from scanner_app.dashboard.ui import columnas, encabezado
+from scanner_app.dashboard.filtros import selector_rango_fechas
 
-st.title("Tabla Maestra de Asignación")
+encabezado("Tabla Maestra", "Productos y clasificación de la última carga que incluyó cada nombre.")
 st.caption(
-    "Clasificación por Nombre de producto (Escuadria, Tipo, Asignación, etc.), calculada "
+    "Clasificación por nombre de producto (Escuadría, Tipo, Asignación, etc.), calculada "
     "automáticamente a partir del contenido de cada RUN cargado. Refleja siempre la última "
-    "carga que incluyó ese Nombre -- una edición manual acá es un override temporal: se "
+    "carga que incluyó ese nombre. Una edición manual es temporal: se "
     "recalculará apenas se cargue un nuevo RUN que vuelva a incluir ese producto."
 )
 
-conn = get_conn()
-
-with conn.session as s:
+with sesion_lectura() as s:
     df = master_repo.get_all(s)
 
 if df.empty:
-    st.info("La tabla maestra está vacía. Cargue primero archivos RUN en 'Cargar RUN'.")
+    st.info("Aún no hay productos. Revise la sincronización de archivos RUN en Cargas.")
     st.stop()
 
-st.caption(f"{len(df)} producto(s).")
+with st.sidebar:
+    st.divider()
+    st.subheader("Filtros")
+    busqueda = st.text_input("Buscar producto", placeholder="Nombre o parte del nombre")
+    escuadria = st.selectbox("Escuadría", ["Todas", *sorted(df["escuadria"].dropna().unique())])
+    filtrar_fechas = st.checkbox("Filtrar por fecha de referencia")
+    if filtrar_fechas:
+        desde, hasta = selector_rango_fechas("maestra", {}, default="Este mes")
+if busqueda:
+    df = df[df["nombre"].str.contains(busqueda, case=False, regex=False, na=False)]
+if escuadria != "Todas":
+    df = df[df["escuadria"] == escuadria]
+if filtrar_fechas:
+    fechas = pd.to_datetime(df["fecha_referencia"]).dt.date
+    df = df[(fechas >= desde) & (fechas <= hasta)]
+st.caption(f"{len(df)} productos en la selección.")
 
 columnas_no_editables = ["nombre", "creado_en", "actualizado_en"]
 editado = st.data_editor(
@@ -31,6 +46,7 @@ editado = st.data_editor(
     num_rows="fixed",
     disabled=columnas_no_editables,
     width="stretch",
+    column_config=columnas(),
 )
 
 
@@ -48,10 +64,14 @@ def _fila_a_registro(fila: pd.Series) -> dict:
 
 
 if st.button("Guardar cambios", type="primary", icon=":material/save:"):
-    with conn.session as s:
-        for _, fila in editado.iterrows():
-            master_repo.upsert(s, _fila_a_registro(fila))
-        s.commit()
+    try:
+        with get_conn().session as s:
+            for _, fila in editado.iterrows():
+                master_repo.upsert(s, _fila_a_registro(fila))
+            s.commit()
+    except Exception:
+        st.error("No se pudieron guardar los cambios. Revise la conexión y vuelva a intentarlo.")
+        st.stop()
     st.cache_data.clear()
     st.success("Cambios guardados.")
     st.rerun()

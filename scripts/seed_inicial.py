@@ -71,9 +71,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def aplicar_schema(engine) -> None:
+    from scanner_app.repository.drive_repo import crear_esquema
+
     schema_sql = (Path(__file__).resolve().parent.parent / "scanner_app" / "schema.sql").read_text(encoding="utf-8")
     with engine.begin() as conn:
         conn.exec_driver_sql(schema_sql)
+        crear_esquema(conn)
     print("[schema] schema.sql aplicado.")
 
 

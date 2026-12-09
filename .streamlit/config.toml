@@ -1,5 +1,20 @@
 [theme]
 base = "light"
+primaryColor = "#DD0000"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F6"
+textColor = "#30343B"
+borderColor = "#DFE2E5"
+dataframeHeaderBackgroundColor = "#F4F5F6"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "medium"
+chartCategoricalColors = ["#DD0000", "#567985", "#66717C", "#9CA6AD", "#C8CDD1"]
+chartSequentialColors = ["#FDE8E8", "#F6A1A1", "#E84D4D", "#DD0000", "#990000"]
 
-[server]
-maxUploadSize = 25
+[theme.sidebar]
+primaryColor = "#DD0000"
+backgroundColor = "#F4F5F6"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#30343B"
+borderColor = "#DFE2E5"

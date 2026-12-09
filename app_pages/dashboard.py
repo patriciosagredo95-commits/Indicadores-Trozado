@@ -1,25 +1,23 @@
 import streamlit as st
 
 from scanner_app.dashboard import charts, kpis
-from scanner_app.dashboard.filtros import selector_rango_fechas
+from scanner_app.dashboard.filtros import filtros_produccion
+from scanner_app.dashboard.ui import columnas, delta, encabezado, numero, periodo_anterior
 from scanner_app.dashboard.rendimiento import serie_diaria_rendimiento
-from scanner_app.db import get_conn
+from scanner_app.db import sesion_lectura
 from scanner_app.repository import facts_repo, master_repo, runs_repo
 
-st.title("Informe Scanner")
-
-conn = get_conn()
-
+encabezado("Dashboard", "Producción, rendimiento y distribución de los RUN del período seleccionado.")
 
 @st.cache_data(ttl="2m")
 def _cargar_escuadrias() -> list[str]:
-    with get_conn().session as s:
+    with sesion_lectura() as s:
         return master_repo.get_escuadrias_distintas(s)
 
 
 @st.cache_data(ttl="2m")
 def cargar_datos(fecha_desde, fecha_hasta, escuadria, turno, incluir_rechazo):
-    with get_conn().session as s:
+    with sesion_lectura() as s:
         return facts_repo.load_production(
             s,
             fecha_desde=fecha_desde,
@@ -30,24 +28,10 @@ def cargar_datos(fecha_desde, fecha_hasta, escuadria, turno, incluir_rechazo):
         )
 
 
-with st.sidebar:
-    st.header("Filtros")
-    fecha_desde, fecha_hasta = selector_rango_fechas(
-        "dash",
-        {"Últimos 7 días": 7, "Últimos 30 días": 30, "Este mes": None},
-        default="Últimos 30 días",
-    )
-    escuadrias = ["Todas", *_cargar_escuadrias()]
-    escuadria_sel = st.selectbox("Escuadria", escuadrias)
-    turno_sel = st.selectbox("Turno", ["Ambos", "Día", "Tarde", "Noche"])
-    incluir_rechazo = st.checkbox("Incluir corridas de Rechazo", value=True)
-    agrupacion = st.segmented_control("Agrupar por", ["Día", "Semana", "Mes"], default="Día")
-    if st.button("Actualizar ahora", icon=":material/refresh:"):
-        st.cache_data.clear()
-        st.rerun()
-
+fecha_desde, fecha_hasta, escuadria_sel, incluir_rechazo, turno_param, agrupacion = filtros_produccion(
+    "dash", _cargar_escuadrias(), rechazo=True, turno=True, agrupacion=True
+)
 escuadria_param = None if escuadria_sel == "Todas" else escuadria_sel
-turno_param = {"Día": 1, "Noche": 2, "Tarde": 3}.get(turno_sel)
 
 df = cargar_datos(fecha_desde, fecha_hasta, escuadria_param, turno_param, incluir_rechazo)
 
@@ -57,50 +41,54 @@ if df.empty:
 
 resumen = kpis.calcular_kpis(df)
 
-col1, col2, col3 = st.container(horizontal=True).columns(3)
-col1.metric("Volumen Nominal [m³]", f"{resumen.volumen_nominal_m3:,.2f}")
-col2.metric("Rendimiento Vol. Nominal [%]", f"{resumen.rendimiento_pct:,.1f}%")
-col3.metric("N° de RUNs", f"{resumen.num_runs:,}")
+desde_anterior, hasta_anterior = periodo_anterior(fecha_desde, fecha_hasta)
+previo = cargar_datos(desde_anterior, hasta_anterior, escuadria_param, turno_param, incluir_rechazo)
+anterior = kpis.calcular_kpis(previo) if not previo.empty else None
+st.caption(f"Período: {fecha_desde:%d-%m-%Y} al {fecha_hasta:%d-%m-%Y}. Variación respecto del período anterior de igual duración.")
+col1, col2, col3 = st.columns(3)
+col1.metric("Volumen nominal", f"{numero(resumen.volumen_nominal_m3, 2)} m³", delta(resumen.volumen_nominal_m3, anterior.volumen_nominal_m3 if anterior else None, "m³"), border=True)
+col2.metric("Rendimiento nominal", f"{numero(resumen.rendimiento_pct)} %", delta(resumen.rendimiento_pct, anterior.rendimiento_pct if anterior else None, "pp"), border=True)
+col3.metric("RUN procesados", numero(resumen.num_runs, 0), delta(resumen.num_runs, anterior.num_runs if anterior else None, "RUN"), border=True)
 
 st.divider()
 
 with st.container(border=True):
     st.subheader("Volumen Nominal en el tiempo")
-    st.altair_chart(charts.volumen_en_el_tiempo(df, agrupacion=agrupacion), width="stretch")
+    st.altair_chart(charts.presentar(charts.volumen_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
 
 with st.container(border=True):
     st.subheader("Metros Lineales consumidos en el tiempo")
-    st.altair_chart(charts.metros_lineales_en_el_tiempo(df, agrupacion=agrupacion), width="stretch")
+    st.altair_chart(charts.presentar(charts.metros_lineales_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
 
 with st.container(border=True):
     st.subheader("Rendimiento en el tiempo")
     serie_rendimiento = serie_diaria_rendimiento(df)
-    st.altair_chart(charts.rendimiento_en_el_tiempo(serie_rendimiento), width="stretch")
+    st.altair_chart(charts.presentar(charts.rendimiento_en_el_tiempo(serie_rendimiento)), width="stretch")
 
 if "total_cortes" in df.columns:  # ausente si la base no corrió aún la migración de schema.sql
     with st.container(border=True):
         st.subheader("Cortes en el tiempo")
-        st.caption("Total Cortes por RUN, agrupado según el período elegido en el sidebar.")
-        st.altair_chart(charts.cortes_en_el_tiempo(df, agrupacion=agrupacion), width="stretch")
+        st.caption("Total Cortes por RUN, agrupado según el período elegido en los filtros.")
+        st.altair_chart(charts.presentar(charts.cortes_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
 
 col_izq2, col_der2 = st.columns(2)
 with col_izq2:
     with st.container(border=True):
         st.subheader("Distribución")
         dimension = st.selectbox(
-            "Agrupar por", ["asignacion", "tipo"], key="dimension_distribucion"
+            "Agrupar por", ["asignacion", "tipo"], format_func=lambda x: {"asignacion": "Asignación", "tipo": "Tipo"}[x], key="dimension_distribucion"
         )
-        st.altair_chart(charts.distribucion_por_dimension(df, dimension), width="stretch")
+        st.altair_chart(charts.presentar(charts.distribucion_por_dimension(df, dimension)), width="stretch")
 with col_der2:
     with st.container(border=True):
-        st.subheader("Top Escuadrias por Volumen Nominal")
-        st.altair_chart(charts.top_escuadrias(df), width="stretch")
+        st.subheader("Escuadrías con mayor volumen nominal")
+        st.altair_chart(charts.presentar(charts.top_escuadrias(df)), width="stretch")
 
 col_izq3, col_der3 = st.columns(2)
 with col_izq3:
     with st.container(border=True):
-        st.subheader("Mix de Asignación por Escuadria")
-        st.altair_chart(charts.mix_asignacion_por_escuadria(df), width="stretch")
+        st.subheader("Distribución de asignación por escuadría")
+        st.altair_chart(charts.presentar(charts.mix_asignacion_por_escuadria(df)), width="stretch")
 with col_der3:
     with st.container(border=True):
         st.subheader("Producción y Rendimiento por Operador")
@@ -113,15 +101,15 @@ with col_der3:
                 format_func=lambda m: "Volumen Nominal [m³]" if m == "volumen_nominal_m3" else "Rendimiento [%]",
                 default="volumen_nominal_m3", key="metrica_operador",
             )
-            st.altair_chart(charts.ranking_operador(ranking, metrica_operador or "volumen_nominal_m3"), width="stretch")
+            st.altair_chart(charts.presentar(charts.ranking_operador(ranking, metrica_operador or "volumen_nominal_m3")), width="stretch")
 
 if df["destino_recuperacion"].notna().any():
     with st.container(border=True):
         st.subheader("Destino de la Recuperación")
-        st.altair_chart(charts.pareto_destino_recuperacion(df), width="stretch")
+        st.altair_chart(charts.presentar(charts.pareto_destino_recuperacion(df)), width="stretch")
 
 st.divider()
 st.subheader("RUNs recientes")
-with get_conn().session as s:
+with sesion_lectura() as s:
     df_runs = runs_repo.list_runs(s, limite=20)
-st.dataframe(df_runs, width="stretch", hide_index=True)
+st.dataframe(df_runs, column_config=columnas(), width="stretch", hide_index=True)
