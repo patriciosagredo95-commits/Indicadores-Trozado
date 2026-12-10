@@ -1,13 +1,13 @@
 import streamlit as st
 
 from scanner_app.dashboard import charts, kpis
-from scanner_app.dashboard.filtros import filtros_produccion
-from scanner_app.dashboard.ui import columnas, delta, encabezado, numero, periodo_anterior
+from scanner_app.dashboard.filtros import filtros_produccion, nota_seleccion, selector_agrupacion
+from scanner_app.dashboard.ui import delta, encabezado, numero, periodo_anterior, tarjetas, grafico, seccion, foco_revision, tabla
 from scanner_app.dashboard.rendimiento import serie_diaria_rendimiento
 from scanner_app.db import sesion_lectura
-from scanner_app.repository import facts_repo, master_repo, runs_repo
+from scanner_app.repository import facts_repo, master_repo
 
-encabezado("Dashboard", "Producción, rendimiento y distribución de los RUN del período seleccionado.")
+encabezado("Resultados del período", "Producción, rendimiento y distribución de los RUN del período seleccionado.")
 
 @st.cache_data(ttl="2m")
 def _cargar_escuadrias() -> list[str]:
@@ -35,81 +35,61 @@ escuadria_param = None if escuadria_sel == "Todas" else escuadria_sel
 
 df = cargar_datos(fecha_desde, fecha_hasta, escuadria_param, turno_param, incluir_rechazo)
 
+nota_seleccion(df, "dash")
 if df.empty:
     st.info("No hay datos de producción para los filtros seleccionados.")
+    foco_revision(df, fecha_desde, fecha_hasta)
     st.stop()
 
 resumen = kpis.calcular_kpis(df)
-
 desde_anterior, hasta_anterior = periodo_anterior(fecha_desde, fecha_hasta)
 previo = cargar_datos(desde_anterior, hasta_anterior, escuadria_param, turno_param, incluir_rechazo)
 anterior = kpis.calcular_kpis(previo) if not previo.empty else None
-st.caption(f"Período: {fecha_desde:%d-%m-%Y} al {fecha_hasta:%d-%m-%Y}. Variación respecto del período anterior de igual duración.")
-col1, col2, col3 = st.columns(3)
-col1.metric("Volumen nominal", f"{numero(resumen.volumen_nominal_m3, 2)} m³", delta(resumen.volumen_nominal_m3, anterior.volumen_nominal_m3 if anterior else None, "m³"), border=True)
-col2.metric("Rendimiento nominal", f"{numero(resumen.rendimiento_pct)} %", delta(resumen.rendimiento_pct, anterior.rendimiento_pct if anterior else None, "pp"), border=True)
-col3.metric("RUN procesados", numero(resumen.num_runs, 0), delta(resumen.num_runs, anterior.num_runs if anterior else None, "RUN"), border=True)
+historico = cargar_datos(None, None, escuadria_param, turno_param, incluir_rechazo)
+meta = kpis.calcular_kpis(historico).rendimiento_pct if not historico.empty else None
+cumple = meta is not None and resumen.rendimiento_pct >= meta
+estado = "good" if cumple else "warn" if meta is not None else "neutral"
+nota_meta = f"{'Cumple' if cumple else 'Bajo la meta'} · Referencia histórica {numero(meta)} %. " if meta is not None else ""
 
-st.divider()
+def variacion(campo, unidad):
+    diferencia = delta(getattr(resumen, campo), getattr(anterior, campo) if anterior else None, unidad)
+    return f"{diferencia} respecto del período anterior." if diferencia else "Sin período anterior para comparar."
 
-with st.container(border=True):
-    st.subheader("Volumen Nominal en el tiempo")
-    st.altair_chart(charts.presentar(charts.volumen_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
+tarjetas([
+    dict(etiqueta="Volumen nominal", valor=numero(resumen.volumen_nominal_m3, 2), unidad="m³",
+         nota=variacion("volumen_nominal_m3", "m³")),
+    dict(etiqueta="Rendimiento nominal", valor=numero(resumen.rendimiento_pct), unidad="%", estado=estado,
+         nota=nota_meta + variacion("rendimiento_pct", "pp")),
+    dict(etiqueta="RUN procesados", valor=numero(resumen.num_runs, 0),
+         nota=variacion("num_runs", "RUN")),
+])
+foco_revision(df, fecha_desde, fecha_hasta)
+agrupacion = selector_agrupacion("dash")
 
-with st.container(border=True):
-    st.subheader("Metros Lineales consumidos en el tiempo")
-    st.altair_chart(charts.presentar(charts.metros_lineales_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
+grafico("Volumen nominal en el tiempo", "Volumen de producción por período; excluye siempre las corridas de rechazo.",
+        charts.volumen_en_el_tiempo(df, agrupacion=agrupacion))
+grafico("Metros lineales consumidos en el tiempo", "Largo consumido por período en los RUN de producción.",
+        charts.metros_lineales_en_el_tiempo(df, agrupacion=agrupacion))
+serie_rendimiento = serie_diaria_rendimiento(df)
+grafico("Rendimiento en el tiempo", "Rendimiento nominal diario, calculado como promedio por RUN.",
+        charts.rendimiento_en_el_tiempo(serie_rendimiento, meta))
+if "total_cortes" in df.columns:
+    grafico("Cortes en el tiempo", "Cortes por período, contando cada RUN una sola vez.",
+            charts.cortes_en_el_tiempo(df, agrupacion=agrupacion))
 
-with st.container(border=True):
-    st.subheader("Rendimiento en el tiempo")
-    serie_rendimiento = serie_diaria_rendimiento(df)
-    st.altair_chart(charts.presentar(charts.rendimiento_en_el_tiempo(serie_rendimiento)), width="stretch")
-
-if "total_cortes" in df.columns:  # ausente si la base no corrió aún la migración de schema.sql
-    with st.container(border=True):
-        st.subheader("Cortes en el tiempo")
-        st.caption("Total Cortes por RUN, agrupado según el período elegido en los filtros.")
-        st.altair_chart(charts.presentar(charts.cortes_en_el_tiempo(df, agrupacion=agrupacion)), width="stretch")
-
-col_izq2, col_der2 = st.columns(2)
-with col_izq2:
-    with st.container(border=True):
-        st.subheader("Distribución")
-        dimension = st.selectbox(
-            "Agrupar por", ["asignacion", "tipo"], format_func=lambda x: {"asignacion": "Asignación", "tipo": "Tipo"}[x], key="dimension_distribucion"
-        )
-        st.altair_chart(charts.presentar(charts.distribucion_por_dimension(df, dimension)), width="stretch")
-with col_der2:
-    with st.container(border=True):
-        st.subheader("Escuadrías con mayor volumen nominal")
-        st.altair_chart(charts.presentar(charts.top_escuadrias(df)), width="stretch")
-
-col_izq3, col_der3 = st.columns(2)
-with col_izq3:
-    with st.container(border=True):
-        st.subheader("Distribución de asignación por escuadría")
-        st.altair_chart(charts.presentar(charts.mix_asignacion_por_escuadria(df)), width="stretch")
-with col_der3:
-    with st.container(border=True):
-        st.subheader("Producción y Rendimiento por Operador")
-        ranking = kpis.ranking_operador(df)
-        if ranking.empty:
-            st.info("No hay operador registrado para los filtros seleccionados.")
-        else:
-            metrica_operador = st.segmented_control(
-                "Métrica", ["volumen_nominal_m3", "rendimiento_pct"],
-                format_func=lambda m: "Volumen Nominal [m³]" if m == "volumen_nominal_m3" else "Rendimiento [%]",
-                default="volumen_nominal_m3", key="metrica_operador",
-            )
-            st.altair_chart(charts.presentar(charts.ranking_operador(ranking, metrica_operador or "volumen_nominal_m3")), width="stretch")
-
+izquierda, derecha = st.columns(2)
+with izquierda:
+    with seccion("Distribución", "Volumen nominal por asignación o tipo de producto."):
+        dimension = st.selectbox("Distribuir por", ["asignacion", "tipo"],
+            format_func=lambda x: {"asignacion": "Asignación", "tipo": "Tipo"}[x], key="dimension_distribucion")
+        chart = charts.distribucion_por_dimension(df, dimension)
+        st.altair_chart(charts.presentar(chart), width="stretch", theme=None)
+        with st.expander("Ver detalle"):
+            for datos in charts.datos_grafico(chart):
+                tabla(datos)
+with derecha:
+    grafico("Escuadrías con mayor volumen nominal", "Las diez escuadrías de mayor volumen en la selección.",
+            charts.top_escuadrias(df))
 if df["destino_recuperacion"].notna().any():
-    with st.container(border=True):
-        st.subheader("Destino de la Recuperación")
-        st.altair_chart(charts.presentar(charts.pareto_destino_recuperacion(df)), width="stretch")
-
-st.divider()
-st.subheader("RUNs recientes")
-with sesion_lectura() as s:
-    df_runs = runs_repo.list_runs(s, limite=20)
-st.dataframe(df_runs, column_config=columnas(), width="stretch", hide_index=True)
+    grafico("Destino de la recuperación", "Volumen nominal recuperado por destino, de mayor a menor.",
+            charts.pareto_destino_recuperacion(df))

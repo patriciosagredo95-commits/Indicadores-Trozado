@@ -3,7 +3,7 @@ import streamlit as st
 
 from scanner_app.db import get_conn, sesion_lectura
 from scanner_app.repository import master_repo
-from scanner_app.dashboard.ui import columnas, encabezado
+from scanner_app.dashboard.ui import columnas, encabezado, tarjetas, seccion
 from scanner_app.dashboard.filtros import selector_rango_fechas
 
 encabezado("Tabla Maestra", "Productos y clasificación de la última carga que incluyó cada nombre.")
@@ -18,17 +18,24 @@ with sesion_lectura() as s:
     df = master_repo.get_all(s)
 
 if df.empty:
-    st.info("Aún no hay productos. Revise la sincronización de archivos RUN en Cargas.")
+    st.info("Aún no hay productos. Revise la sincronización de archivos RUN en Integridad de datos y carga.")
     st.stop()
 
-with st.sidebar:
-    st.divider()
-    st.subheader("Filtros")
-    busqueda = st.text_input("Buscar producto", placeholder="Nombre o parte del nombre")
-    escuadria = st.selectbox("Escuadría", ["Todas", *sorted(df["escuadria"].dropna().unique())])
-    filtrar_fechas = st.checkbox("Filtrar por fecha de referencia")
+with st.container(key="filtros-maestra"):
+    buscar_col, esc_col, fecha_col, reset_col = st.columns([2, 1.4, 1.5, 1], vertical_alignment="bottom")
+    with buscar_col:
+        busqueda = st.text_input("Buscar producto", placeholder="Nombre o parte del nombre", key="maestra_buscar")
+    with esc_col:
+        escuadria = st.selectbox("Escuadría", ["Todas", *sorted(df["escuadria"].dropna().unique())], key="maestra_escuadria")
+    with fecha_col:
+        filtrar_fechas = st.checkbox("Filtrar por fecha de referencia", key="maestra_filtrar_fechas")
+    def restablecer():
+        for sufijo in ("buscar", "escuadria", "filtrar_fechas", "preset", "desde", "hasta"):
+            st.session_state.pop(f"maestra_{sufijo}", None)
+    with reset_col:
+        st.button("Restablecer", on_click=restablecer)
     if filtrar_fechas:
-        desde, hasta = selector_rango_fechas("maestra", {}, default="Este mes")
+        desde, hasta = selector_rango_fechas("maestra", {}, default="Últimos 30 días")
 if busqueda:
     df = df[df["nombre"].str.contains(busqueda, case=False, regex=False, na=False)]
 if escuadria != "Todas":
@@ -39,15 +46,18 @@ if filtrar_fechas:
 st.caption(f"{len(df)} productos en la selección.")
 
 columnas_no_editables = ["nombre", "creado_en", "actualizado_en"]
-editado = st.data_editor(
-    df,
-    key="editor_tabla_maestra",
-    hide_index=True,
-    num_rows="fixed",
-    disabled=columnas_no_editables,
-    width="stretch",
-    column_config=columnas(),
-)
+with seccion("Clasificación de productos", "Revise los valores antes de guardar los cambios."):
+    editado = st.data_editor(
+        df,
+        key="editor_tabla_maestra",
+        hide_index=True,
+        num_rows="fixed",
+        disabled=columnas_no_editables,
+        width="stretch",
+        column_config=columnas(),
+        placeholder="—",
+    )
+
 
 
 def _fila_a_registro(fila: pd.Series) -> dict:

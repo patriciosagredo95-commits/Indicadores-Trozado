@@ -1,20 +1,18 @@
 [theme]
 base = "light"
-primaryColor = "#DD0000"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F5F6"
-textColor = "#30343B"
-borderColor = "#DFE2E5"
-dataframeHeaderBackgroundColor = "#F4F5F6"
+primaryColor = "#142126"
+backgroundColor = "#eef2f2"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#142126"
+borderColor = "#d8e0e2"
+dataframeHeaderBackgroundColor = "#f6f8f8"
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+headingFont = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+baseFontSize = 15
 showWidgetBorder = true
-showSidebarBorder = true
-baseRadius = "medium"
-chartCategoricalColors = ["#DD0000", "#567985", "#66717C", "#9CA6AD", "#C8CDD1"]
-chartSequentialColors = ["#FDE8E8", "#F6A1A1", "#E84D4D", "#DD0000", "#990000"]
-
-[theme.sidebar]
-primaryColor = "#DD0000"
-backgroundColor = "#F4F5F6"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#30343B"
-borderColor = "#DFE2E5"
+showSidebarBorder = false
+baseRadius = "5px"
+buttonRadius = "5px"
+chartCategoricalColors = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
+chartSequentialColors = ["#edf3fa", "#b8cce3", "#7fa1ca", "#38679e", "#225c92"]

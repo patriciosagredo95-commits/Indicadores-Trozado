@@ -1,19 +1,20 @@
 from datetime import datetime, timedelta, timezone
+from html import escape
 
 import pandas as pd
 import streamlit as st
 
-from scanner_app.dashboard.ui import columnas, encabezado
+from scanner_app.dashboard.ui import columnas, encabezado, tarjetas, seccion, pildora
 from scanner_app.dashboard.filtros import selector_rango_fechas
 from scanner_app.db import get_conn
 from scanner_app.repository import drive_repo, runs_repo
 from scanner_app.sync_ui import configuracion_drive, ejecutar_sync
 
-encabezado("Cargas", "Estado de la carga automática de los archivos RUN de Trozado desde Google Drive.")
+encabezado("Integridad de datos y carga", "Estado de la carga automática de los archivos RUN de Trozado desde Google Drive.")
 
 configurada = configuracion_drive() is not None
 if not configurada:
-    st.info("La carga automática se ejecuta desde el PC de planta cada 15 minutos")
+    st.caption("La carga automática se ejecuta desde el PC de planta cada 15 minutos")
 
 if configurada and st.button("Sincronizar ahora", icon=":material/sync:", type="primary"):
     ejecutar_sync()
@@ -49,10 +50,17 @@ if not configurada:
 
 conflictos = [a for a in archivos if a["estado"] == "conflicto"]
 errores = [a for a in archivos if a["estado"] == "error"]
-c1, c2, c3 = st.columns(3)
-c1.metric("Archivos nuevos · última revisión", estado["cargados"] if estado else 0, border=True)
-c2.metric("Conflictos pendientes", len(conflictos), border=True)
-c3.metric("Archivos con error", len(errores), border=True)
+tarjetas([
+    dict(etiqueta="Archivos nuevos · última revisión", valor=str(estado["cargados"] if estado else 0),
+         nota="Archivos incorporados por la última carga automática."),
+    dict(etiqueta="Conflictos pendientes", valor=str(len(conflictos)), estado="warn" if conflictos else "good",
+         nota="Requieren revisión de la versión del RUN." if conflictos else "Sin conflictos pendientes."),
+    dict(etiqueta="Archivos con error", valor=str(len(errores)), estado="crit" if errores else "good",
+         nota="Se reintentan en cada sincronización." if errores else "Sin errores pendientes."),
+])
+if not conflictos and not errores:
+    pildora("Sin conflictos ni errores pendientes", "good")
+
 
 
 @st.dialog("Confirmar reemplazo del RUN", dismissible=False)
@@ -85,29 +93,36 @@ with pendientes:
             elif st.button("Reemplazar con la versión de Drive", key=f"reemplazar_{archivo['drive_file_id']}"):
                 st.session_state["cargas_reemplazo"] = archivo
     if errores:
-        st.subheader("Archivos con error")
-        st.caption("Corrija el archivo en Drive. Los archivos con error se reintentan en cada sincronización.")
-        st.dataframe(pd.DataFrame(errores)[["nombre", "ruta_carpeta", "detalle", "procesado_en"]], column_config=columnas(), hide_index=True, width="stretch")
+        with seccion("Archivos con error", "Corrija el archivo en Drive. Los archivos con error se reintentan en cada sincronización."):
+            st.dataframe(pd.DataFrame(errores)[["nombre", "ruta_carpeta", "detalle", "procesado_en"]], column_config=columnas(archivos=True), hide_index=True, width="stretch", placeholder="—")
+            for archivo in errores:
+                with st.expander(f"Ver detalle: {archivo['nombre']}"):
+                    st.html(f'<p class="detalle-carga">{escape(archivo.get("detalle") or "Sin detalle registrado.")}</p>')
 with registro:
     if archivos:
         tabla_archivos = pd.DataFrame(archivos)
         tabla_archivos["estado"] = tabla_archivos["estado"].map({"cargado": "Cargado", "ya_cargado": "Ya cargado", "conflicto": "Conflicto", "error": "Error"})
-        st.dataframe(tabla_archivos[["nombre", "ruta_carpeta", "estado", "run_numero", "detalle", "procesado_en"]], column_config=columnas(), hide_index=True, width="stretch")
+        st.dataframe(tabla_archivos[["nombre", "ruta_carpeta", "estado", "run_numero", "detalle", "procesado_en"]], column_config=columnas(archivos=True), hide_index=True, width="stretch", placeholder="—")
     else:
         st.info("Los archivos aparecerán después de la primera sincronización.")
 
 if configurada and st.session_state.get("cargas_reemplazo"):
     confirmar_reemplazo(st.session_state["cargas_reemplazo"])
 
-st.subheader("Historial de RUN")
-st.caption("Últimos 500 RUN cargados, incluidos los archivos históricos.")
-with st.sidebar:
-    st.divider()
-    st.subheader("Filtros")
-    buscar = st.text_input("Buscar en el historial", placeholder="N.º RUN o nombre de archivo")
-    filtrar_fechas = st.checkbox("Filtrar historial por fecha de producción")
+st.html('<header class="sect"><h2>Historial de RUN</h2><p>Últimos 500 RUN cargados, incluidos los archivos históricos.</p></header>')
+with st.container(key="filtros-cargas"):
+    buscar_col, fechas_col, reset_col = st.columns([2, 2, 1], vertical_alignment="bottom")
+    with buscar_col:
+        buscar = st.text_input("Buscar en el historial", placeholder="N.º RUN o nombre de archivo", key="cargas_buscar")
+    with fechas_col:
+        filtrar_fechas = st.checkbox("Filtrar historial por fecha de producción", key="cargas_filtrar_fechas")
+    def restablecer():
+        for sufijo in ("buscar", "filtrar_fechas", "preset", "desde", "hasta"):
+            st.session_state.pop(f"cargas_{sufijo}", None)
+    with reset_col:
+        st.button("Restablecer", on_click=restablecer)
     if filtrar_fechas:
-        desde, hasta = selector_rango_fechas("cargas", {}, default="Este mes")
+        desde, hasta = selector_rango_fechas("cargas", {}, default="Últimos 30 días")
 if not historial.empty:
     if buscar:
         historial = historial[historial["nombre_archivo"].str.contains(buscar, case=False, regex=False, na=False)
@@ -118,4 +133,5 @@ if not historial.empty:
 if historial.empty:
     st.info("No hay RUN para mostrar. Revise los filtros o la sincronización de Trozado.")
 else:
-    st.dataframe(historial, column_config=columnas(), hide_index=True, width="stretch")
+    with seccion("RUN cargados", "Fecha de producción, archivo de origen y volumen nominal registrado."):
+        st.dataframe(historial, column_config=columnas(), hide_index=True, width="stretch")

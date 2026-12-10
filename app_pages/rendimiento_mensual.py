@@ -1,8 +1,8 @@
 import streamlit as st
 
 from scanner_app.dashboard import charts
-from scanner_app.dashboard.filtros import filtros_produccion
-from scanner_app.dashboard.ui import delta, encabezado, numero, periodo_anterior
+from scanner_app.dashboard.filtros import filtros_produccion, nota_seleccion
+from scanner_app.dashboard.ui import delta, encabezado, numero, periodo_anterior, tarjetas, grafico
 from scanner_app.dashboard.rendimiento import (
     calcular_rendimiento_mensual,
     serie_diaria_por_asignacion,
@@ -10,6 +10,10 @@ from scanner_app.dashboard.rendimiento import (
 )
 from scanner_app.db import sesion_lectura
 from scanner_app.repository import facts_repo, master_repo
+from scanner_app.config import (
+    ASIGNACION_PRODUCTO_PRINCIPAL, ASIGNACION_CO_PRODUCTO_PRINCIPAL,
+    ASIGNACION_CO_PRODUCTO_SECUNDARIO, ASIGNACION_RECUPERACION,
+)
 
 encabezado("Rendimiento Mensual", "Rendimiento nominal: promedio por RUN. Los turnos y asignaciones mantienen la metodología del reporte histórico.")
 
@@ -20,10 +24,10 @@ def _cargar_escuadrias() -> list[str]:
 
 
 @st.cache_data(ttl="2m")
-def cargar_datos(fecha_desde, fecha_hasta, escuadria, incluir_rechazo):
+def cargar_datos(fecha_desde, fecha_hasta, escuadria, incluir_rechazo, turno=None):
     with sesion_lectura() as s:
         return facts_repo.load_production(
-            s, fecha_desde=fecha_desde, fecha_hasta=fecha_hasta, escuadria=escuadria, incluir_rechazo=incluir_rechazo
+            s, fecha_desde=fecha_desde, fecha_hasta=fecha_hasta, escuadria=escuadria, incluir_rechazo=incluir_rechazo, turno=turno
         )
 
 
@@ -32,47 +36,59 @@ fecha_desde, fecha_hasta, escuadria_sel, incluir_rechazo, turno_param, agrupacio
 )
 escuadria_param = None if escuadria_sel == "Todas" else escuadria_sel
 
-df = cargar_datos(fecha_desde, fecha_hasta, escuadria_param, incluir_rechazo)
+df = cargar_datos(fecha_desde, fecha_hasta, escuadria_param, incluir_rechazo, turno_param)
+nota_seleccion(df, "rm")
 
 if df.empty:
     st.info("No hay datos de producción para los filtros seleccionados.")
     st.stop()
 
-st.caption(f"Período: {fecha_desde:%d-%m-%Y} a {fecha_hasta:%d-%m-%Y}")
-
 r = calcular_rendimiento_mensual(df)
 desde_anterior, hasta_anterior = periodo_anterior(fecha_desde, fecha_hasta)
-previo = cargar_datos(desde_anterior, hasta_anterior, escuadria_param, incluir_rechazo)
+previo = cargar_datos(desde_anterior, hasta_anterior, escuadria_param, incluir_rechazo, turno_param)
 anterior = calcular_rendimiento_mensual(previo) if not previo.empty else None
 st.caption("Variaciones en puntos porcentuales respecto de un período anterior de igual duración.")
 
-st.metric("Rendimiento Total", f"{numero(r.total)} %", delta(r.total, anterior.total if anterior else None, "pp"), border=True)
+def datos_indicador(datos, campo):
+    """Selecciona las entradas del KPI únicamente para indicar disponibilidad."""
+    if datos.empty:
+        return datos
+    if campo in {"blank", "ctk"}:
+        return datos[datos["tipo"] == {"blank": "BLANK", "ctk": "CTK"}[campo]]
+    asignaciones = {
+        "producto_principal": ASIGNACION_PRODUCTO_PRINCIPAL,
+        "co_producto_principal": ASIGNACION_CO_PRODUCTO_PRINCIPAL,
+        "co_producto_secundario": ASIGNACION_CO_PRODUCTO_SECUNDARIO,
+        "recuperacion": ASIGNACION_RECUPERACION,
+    }
+    return datos[datos["asignacion"] == asignaciones[campo]] if campo in asignaciones else datos
 
-col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Turno día", f"{numero(r.turno_1)} %", delta(r.turno_1, anterior.turno_1 if anterior else None, "pp"), border=True)
-col2.metric("Turno noche", f"{numero(r.turno_2)} %", delta(r.turno_2, anterior.turno_2 if anterior else None, "pp"), border=True)
-col3.metric("Turno tarde", f"{numero(r.turno_3)} %", delta(r.turno_3, anterior.turno_3 if anterior else None, "pp"), border=True)
-col4.metric("Rendimiento a Blank", f"{numero(r.blank)} %", delta(r.blank, anterior.blank if anterior else None, "pp"), border=True)
-col5.metric("Rendimiento a CTK", f"{numero(r.ctk)} %", delta(r.ctk, anterior.ctk if anterior else None, "pp"), border=True)
 
-st.divider()
+def tiene_valores(datos, campo):
+    seleccion = datos_indicador(datos, campo)
+    metrica = "volumen_nominal_m3" if campo in {"blank", "ctk"} else "volumen_nominal_pct"
+    return not seleccion.empty and seleccion[metrica].notna().any()
 
-col_izq, col_der = st.columns([3, 1])
-with col_izq:
-    st.subheader("Rendimiento diario")
-    serie = serie_diaria_rendimiento(df)
-    st.altair_chart(charts.presentar(charts.rendimiento_diario(serie)), width="stretch")
-with col_der:
-    st.subheader("Por Asignación")
-    st.metric("Producto Principal", f"{numero(r.producto_principal)} %", delta(r.producto_principal, anterior.producto_principal if anterior else None, "pp"), border=True, help="Promedio por RUN del período")
-    st.metric("Co-Producto Principal", f"{numero(r.co_producto_principal)} %", delta(r.co_producto_principal, anterior.co_producto_principal if anterior else None, "pp"), border=True, help="Promedio por RUN del período")
-    st.metric("Co-Producto Secundario", f"{numero(r.co_producto_secundario)} %", delta(r.co_producto_secundario, anterior.co_producto_secundario if anterior else None, "pp"), border=True, help="Promedio por RUN del período")
-    st.metric("Recuperación", f"{numero(r.recuperacion)} %", delta(r.recuperacion, anterior.recuperacion if anterior else None, "pp"), border=True, help="Promedio por RUN del período")
 
-st.divider()
+def indicador(etiqueta, campo):
+    seleccion = datos_indicador(df, campo)
+    if seleccion.empty or not seleccion["run_id"].notna().any():
+        return dict(etiqueta=etiqueta, valor="Sin RUN", nota="No hay RUN para este indicador en la selección.")
+    if not tiene_valores(df, campo):
+        return dict(etiqueta=etiqueta, valor="Sin datos", nota="Los RUN seleccionados no tienen valores para este indicador.")
+    valor = getattr(r, campo)
+    cambio = delta(valor, getattr(anterior, campo) if anterior and tiene_valores(previo, campo) else None, "pp")
+    return dict(etiqueta=etiqueta, valor=numero(valor), unidad="%",
+                nota=f"{cambio} respecto del período anterior." if cambio else "Promedio del período seleccionado.")
 
-with st.container(border=True):
-    st.subheader("Comportamiento por Asignación en el tiempo")
-    st.caption("Producto Principal / Co-Producto Principal / Co-Producto Secundario / Recuperación, día a día.")
-    serie_asignacion = serie_diaria_por_asignacion(df)
-    st.altair_chart(charts.presentar(charts.rendimiento_por_asignacion_diario(serie_asignacion)), width="stretch")
+tarjetas([indicador(etiqueta, campo) for etiqueta, campo in [
+    ("Rendimiento total", "total"), ("Rendimiento a Blank", "blank"), ("Rendimiento a CTK", "ctk")]])
+serie =serie_diaria_rendimiento(df)
+grafico("Rendimiento diario", "Promedio por RUN de cada día y turno (%). Referencia: rendimiento total del período.",
+        charts.rendimiento_diario(serie, r.total if tiene_valores(df, "total") else None))
+tarjetas([indicador(etiqueta, campo) for etiqueta, campo in [
+    ("Producto principal", "producto_principal"), ("Co-producto principal", "co_producto_principal"),
+    ("Co-producto secundario", "co_producto_secundario"), ("Recuperación", "recuperacion")]])
+serie_asignacion = serie_diaria_por_asignacion(df)
+grafico("Comportamiento por asignación en el tiempo", "Rendimiento por asignación, día a día, con la misma metodología del reporte histórico.",
+        charts.rendimiento_por_asignacion_diario(serie_asignacion))
