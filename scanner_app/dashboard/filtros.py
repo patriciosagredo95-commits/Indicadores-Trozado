@@ -1,4 +1,4 @@
-﻿"""Filtros comunes en línea; las ventanas móviles terminan en el último RUN."""
+"""Filtros comunes en línea; las ventanas móviles terminan en el último RUN."""
 
 from datetime import date, datetime, timedelta
 from html import escape
@@ -96,7 +96,3 @@ def nota_seleccion(df, prefijo):
         nota += (f" Los {PERIODOS[periodo]} días terminan en el último registro disponible: "
                  f"{ultimo_registro():%d-%m-%Y}.")
     st.html(f'<p class="scope-note" role="status">{escape(nota)}</p>')
-
-
-def selector_agrupacion(prefijo):
-    return st.segmented_control("Agrupar por", ["Día", "Semana", "Mes"], default="Día", key=f"{prefijo}_grupo") or "Día"

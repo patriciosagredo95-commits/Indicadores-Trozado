@@ -9,8 +9,6 @@ ejecutar_sync(automatico=True)
 
 paginas = {"Indicadores": [
     st.Page("app_pages/dashboard.py", title="Inicio", default=True),
-    st.Page("app_pages/rendimiento_mensual.py", title="Rendimiento Mensual"),
-    st.Page("app_pages/indice_rendimiento.py", title="Índice de Rendimiento"),
 ], "Datos": [
     st.Page("app_pages/datos.py", title="Datos y cargas"),
 ]}

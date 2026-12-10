@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
-from scanner_app.dashboard.ui import columnas, encabezado, pildora, seccion, tabla
+from scanner_app.dashboard.ui import columnas, encabezado, pildora, redondear, seccion, tabla
 from scanner_app.db import get_conn
 from scanner_app.repository import drive_repo, master_repo, runs_repo
 from scanner_app.sync_ui import configuracion_drive, describir_problema, ejecutar_sync
@@ -155,6 +155,8 @@ with runs:
         st.info("No hay RUN para mostrar. Revise la búsqueda o la sincronización de Trozado.")
     else:
         vista = historial[["run_numero", "nombre_archivo", "fecha", "turno", "volumen_nominal_total_m3", "creado_en"]].copy()
+        vista["volumen_nominal_total_m3"] = vista["volumen_nominal_total_m3"].map(
+            lambda v: int(redondear(v)) if pd.notna(v) else None).astype("Int64")
         # La base guarda la hora de carga en UTC; se muestra en hora de Chile.
         vista["creado_en"] = pd.to_datetime(vista["creado_en"], utc=True).dt.tz_convert("America/Santiago")
         vista["turno"] = vista["turno"].map({1: "Día", 2: "Noche", 3: "Tarde"}).fillna("—")

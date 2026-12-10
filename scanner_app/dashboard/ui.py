@@ -1,8 +1,10 @@
 """Presentación común de Glover, sin alterar cálculos de producción."""
 
 import base64
+import re
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,17 +19,24 @@ from scanner_app.repository import drive_repo
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 
 
-def numero(valor, decimales=1):
+def redondear(valor, decimales=0):
+    if valor is None or pd.isna(valor):
+        return None
+    resultado = Decimal(str(valor)).quantize(Decimal(1).scaleb(-decimales), rounding=ROUND_HALF_UP)
+    return abs(resultado) if resultado == 0 else resultado
+
+
+def numero(valor, decimales=0):
     if valor is None or pd.isna(valor):
         return "—"
-    return f"{valor:,.{decimales}f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return f"{redondear(valor, decimales):,.{decimales}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
-def delta(actual, anterior, unidad="%"):
+def delta(actual, anterior, unidad="%", decimales=0):
     if anterior is None:
         return None
-    diferencia = actual - anterior
-    return f"{'+' if diferencia > 0 else ''}{numero(diferencia)} {unidad}"
+    diferencia = redondear(Decimal(str(actual)) - Decimal(str(anterior)), decimales)
+    return f"{'+' if diferencia > 0 else ''}{numero(diferencia, decimales)} {unidad}"
 
 
 def periodo_anterior(desde, hasta):
@@ -104,26 +113,34 @@ def tarjetas(items):
             "".join(kpi(**item) for item in items) + '</section>')
 
 
+def composicion_rendimiento(items):
+    """Barra sobre 100 %, con valores y variaciones en una leyenda neutra."""
+    total = sum(max(0, item["valor"]) for item in items if pd.notna(item["valor"]))
+    escala = max(100.0, total)
+    segmentos, leyenda = [], []
+    for item in items:
+        nombre = escape(str(item["nombre"]))
+        color = item["color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", item["color"]) else "#9aa7ab"
+        valor = item["valor"]
+        disponible = pd.notna(valor)
+        texto = f"{numero(valor)} %" if disponible else "Sin datos"
+        cambio = delta(valor, item.get("anterior"), "pp") if disponible else None
+        if disponible and valor > 0:
+            segmentos.append(
+                f'<span class="composicion-segmento" style="width:{valor / escala * 100:.6f}%;background:{color}" '
+                f'title="{nombre}: {escape(texto)}"></span>')
+        leyenda.append(
+            f'<li><span class="composicion-color" style="background:{color}" aria-hidden="true"></span>'
+            f'<span>{nombre} <strong>{escape(texto)}</strong>'
+            f'{" · " + escape(cambio) if cambio else ""}</span></li>')
+    st.html('<div class="composicion" role="group" aria-label="Composición del rendimiento">'
+            '<div class="composicion-barra" aria-hidden="true">' + "".join(segmentos) + '</div>'
+            '<ul class="composicion-leyenda">' + "".join(leyenda) + '</ul></div>')
+
+
 def pildora(texto, estado="neutral"):
     estado = estado if estado in {"neutral", "good", "warn", "crit"} else "neutral"
     st.html(f'<span class="badge {estado}"><span aria-hidden="true">●</span> {escape(texto)}</span>')
-
-
-def estado_referencia(real, meta):
-    if pd.isna(real) or pd.isna(meta):
-        return
-    cumple = real >= meta
-    escala = max(100.0, real, meta)
-    ancho = max(0, min(100, real / escala * 100))
-    marca = max(0, min(100, meta / escala * 100))
-    texto = "Cumple la referencia histórica" if cumple else "Bajo la meta histórica"
-    estado = "good" if cumple else "warn"
-    st.html(f'<div class="status-card {estado}"><span class="badge {estado}">● {texto}</span>'
-            f'<div class="meter" role="meter" aria-label="Rendimiento nominal" aria-valuemin="0" '
-            f'aria-valuemax="{escala}" aria-valuenow="{max(0, real)}" '
-            f'aria-valuetext="{numero(real)} %, referencia {numero(meta)} %">'
-            f'<span style="width:{ancho:.3f}%"></span><i style="left:{marca:.3f}%"></i></div>'
-            f'<p class="scope-note">Rendimiento {numero(real)} % · Referencia {numero(meta)} %</p></div>')
 
 
 @contextmanager
@@ -133,17 +150,25 @@ def fila_filtros(prefijo):
 
 
 @contextmanager
-def seccion(titulo, descripcion=""):
+def seccion(titulo, descripcion="", *, control_etiquetas=False):
     with st.container(key=f"seccion-{titulo}"):
-        st.html(f'<header class="sect"><h2>{escape(titulo)}</h2><p>{escape(descripcion)}</p></header>')
-        yield
+        if control_etiquetas:
+            encabezado_col, control_col = st.columns([3, 1], vertical_alignment="top")
+            with encabezado_col:
+                st.html(f'<header class="sect"><h2>{escape(titulo)}</h2><p>{escape(descripcion)}</p></header>')
+            with control_col:
+                etiquetas = st.toggle("Etiquetas de datos", value=False, key=f"etiquetas-{titulo}")
+        else:
+            st.html(f'<header class="sect"><h2>{escape(titulo)}</h2><p>{escape(descripcion)}</p></header>')
+            etiquetas = False
+        yield etiquetas
 
 
-def tabla(datos, *, ajustar_texto=False):
+def tabla(datos, *, ajustar_texto=False, completa=False):
     """Tabla de consulta con números chilenos, sin alterar el DataFrame original."""
     datos = datos.copy()
     etiquetas = {"valor": "Rendimiento (%)", "periodo": "Período", "fecha": "Fecha",
-                 "volumen_nominal_m3": "Volumen nominal (m³)", "largo_m": "Largo (m)",
+                 "volumen_nominal_m3": "Volumen (m³)", "largo_m": "Largo (m)",
                  "total_cortes": "Cortes", "serie": "Serie", "asignacion": "Asignación",
                  "escuadria": "Escuadría", "operador": "Operador", "tipo": "Tipo",
                  "destino_recuperacion": "Destino de recuperación", "rendimiento_pct": "Rendimiento (%)",
@@ -152,75 +177,29 @@ def tabla(datos, *, ajustar_texto=False):
         if campo in {"fecha", "periodo"}:
             datos[campo] = pd.to_datetime(datos[campo], errors="coerce").dt.strftime("%d-%m-%Y").fillna("—")
         elif pd.api.types.is_numeric_dtype(datos[campo]) and not pd.api.types.is_bool_dtype(datos[campo]):
-            entero = campo in {"run_id", "run_numero", "cantidad_pcs", "total_cortes", "turno"}
             porcentaje = campo in {"valor", "rendimiento_pct", "indice_rendimiento"} or "(%)" in campo
             datos[campo] = datos[campo].map(
-                lambda v: numero(v, 0 if entero else 2) + (" %" if porcentaje and pd.notna(v) else ""))
+                lambda v: numero(v) + (" %" if porcentaje and pd.notna(v) else ""))
         else:
             datos[campo] = datos[campo].map(
                 lambda v: "—" if pd.isna(v) or v == "None" else
                 v.strftime("%d-%m-%Y %H:%M" if isinstance(v, datetime) else "%d-%m-%Y")
                 if isinstance(v, (date, datetime)) else v)
     datos = datos.rename(columns=etiquetas)
-    clase = "table-wrap table-wrap-texto" if ajustar_texto else "table-wrap"
+    # completa: sin alto máximo, para tablas principales que deben verse enteras.
+    clase = "table-wrap" + (" table-wrap-texto" if ajustar_texto else "") + (" table-wrap-completa" if completa else "")
     st.html(f'<div class="{clase}" tabindex="0" role="region" aria-label="Tabla de datos">' +
             datos.to_html(index=False, escape=True, na_rep="—", border=0) + '</div>')
-
-
-def tabla_en_columnas(datos, columnas=3):
-    """Lista corta ya formateada, repartida en columnas que se leen de arriba
-    abajo y luego hacia la derecha, en vez de estirar dos columnas a todo el ancho."""
-    columnas = max(1, min(columnas, len(datos)))
-    por_columna = -(-len(datos) // columnas) or 1
-    bloques = [datos.iloc[i:i + por_columna] for i in range(0, max(len(datos), 1), por_columna)]
-    st.html('<div class="table-grid" tabindex="0" role="region" aria-label="Tabla de datos">' + "".join(
-        '<div class="table-wrap">' + bloque.to_html(index=False, escape=True, na_rep="—", border=0) + "</div>"
-        for bloque in bloques) + "</div>")
 
 
 def grafico(titulo, descripcion, chart):
     from scanner_app.dashboard import charts
 
-    with seccion(titulo, descripcion):
-        st.altair_chart(charts.presentar(chart), width="stretch", theme=None)
+    with seccion(titulo, descripcion, control_etiquetas=True) as etiquetas:
+        st.altair_chart(charts.presentar(charts.con_etiquetas(chart) if etiquetas else chart), width="stretch", theme=None)
         with st.expander("Ver detalle"):
             for datos in charts.datos_grafico(chart):
                 tabla(datos)
-
-
-def foco_revision(df, desde, hasta):
-    """Avisos de presentación basados en la selección y la trazabilidad existente."""
-    avisos = []
-    try:
-        with get_conn().session as conn:
-            archivos = drive_repo.archivos(conn)
-        errores = sum(a.get("estado") == "error" for a in archivos)
-        conflictos = sum(a.get("estado") == "conflicto" for a in archivos)
-        if errores:
-            avisos.append(f"{errores} {'archivo con error' if errores == 1 else 'archivos con error'}")
-        if conflictos:
-            avisos.append(f"{conflictos} {'conflicto pendiente' if conflictos == 1 else 'conflictos pendientes'}")
-        numeros = set(df["run_numero"].dropna()) if "run_numero" in df else set()
-        calculados = {a.get("run_numero") for a in archivos
-                      if a.get("run_numero") in numeros and a.get("estado") in {"cargado", "ya_cargado"}
-                      and "Volumen Nominal [%] calculado" in (a.get("detalle") or "")}
-        if calculados:
-            avisos.append(f"{len(calculados)} RUN con el % de volumen nominal calculado en el período")
-    except Exception:
-        st.caption("No se pudo consultar la integridad de las cargas.")
-    fechas = set(pd.to_datetime(df["fecha"]).dt.date) if "fecha" in df else set()
-    dias_sin = sum(d.date() not in fechas for d in pd.date_range(desde, hasta))
-    if dias_sin:
-        avisos.append(f"{dias_sin} días calendario sin RUN en la selección; pueden incluir días sin operación")
-    if avisos:
-        with st.container(key="foco-revision"):
-            texto, accion = st.columns([5, 1], vertical_alignment="center")
-            with texto:
-                st.html('<aside class="attention"><h2>Foco de revisión</h2>'
-                        f'<p>{escape(" · ".join(avisos))}.</p></aside>')
-            with accion:
-                if st.button("Revisar cargas", type="primary", width="stretch"):
-                    st.switch_page("app_pages/datos.py")
 
 
 def columnas(*, archivos=False):
@@ -240,7 +219,7 @@ def columnas(*, archivos=False):
     config.update({k: st.column_config.NumberColumn(v, format="localized", step=1) for k, v in enteros.items()})
     medidas = {"espesor_mm": "Espesor (mm)", "ancho_mm": "Ancho (mm)", "largo_total_m": "Largo total (m)",
                "largo_m": "Largo (m)", "volumen_total_m3": "Volumen total (m³)",
-               "volumen_nominal_total_m3": "Volumen nominal (m³)", "volumen_nominal_m3": "Volumen nominal (m³)"}
+               "volumen_nominal_total_m3": "Volumen (m³)", "volumen_nominal_m3": "Volumen (m³)"}
     config.update({k: st.column_config.NumberColumn(v, format="localized") for k, v in medidas.items()})
     config.update({k: st.column_config.DateColumn(v, format="DD-MM-YYYY") for k, v in {"fecha": "Fecha de producción", "fecha_referencia": "Fecha de referencia"}.items()})
     config.update({k: st.column_config.DatetimeColumn(v, format="DD-MM-YYYY HH:mm") for k, v in {
