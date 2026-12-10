@@ -287,7 +287,10 @@ def procesar_archivo(engine, fuente, item, forzar=False, run_esperado=None):
                 if validacion.errores:
                     raise ValueError(" ".join(validacion.errores))
                 ingest_run(conn, nombre, parseado, forzar_recarga=forzar)
-                registro.update(estado="cargado", detalle=" ".join(validacion.advertencias) or None)
+                detalles = list(validacion.advertencias)
+                if parseado.volumen_nominal_pct_derivado:
+                    detalles.append("Volumen Nominal [%] calculado desde el total de Tablas (formato del scanner desde 26-11-2026)")
+                registro.update(estado="cargado", detalle=" ".join(detalles) or None)
             drive_repo.guardar(conn, registro)
     except Exception as exc:
         # engine.begin ya revirtió cualquier escritura parcial del archivo.

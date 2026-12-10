@@ -18,7 +18,7 @@ from scanner_app.parsing.run_file import parse_run_file
 from scanner_app.repository import facts_repo, master_repo, runs_repo
 
 
-def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None):
+def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None, total_tablas=2.1, unidad_total="m³"):
     wb = openpyxl.Workbook()
     ws = wb.active
     valores = dict(run_numero="RUN_401", estado="Activo", operador="Prueba", turno="día",
@@ -28,6 +28,19 @@ def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None):
         ws.cell(fila, 2, valores[campo])
     ws.cell(29, 1, "Cortes")
     ws.cell(29, 3, 120)
+    for fila, etiqueta, unidad, valor in [
+        (18, "Total", "Total", "Total"), (19, "Tablas", None, None),
+        (20, "Cantidad", "piezas", 20), (21, "Largo", "m", 80),
+        (22, "Área", "m2", 1),
+        (23, "Volumen", unidad_total, 99),
+        (24, "Área nominal", "m2", 1),
+        (25, "Volumen Nominal", unidad_total, total_tablas),
+        (39, "Parts", "Parts", "Parts"), (40, "Productos", None, None),
+        (48, "Volumen Nominal", unidad_total, 1.8),
+    ]:
+        ws.cell(fila, 1, etiqueta)
+        ws.cell(fila, 2, unidad)
+        ws.cell(fila, 3, valor)
     producto = {
         "Estado": "Activo", "Nombre": "BL_21X100_Base", "Calidad": "A",
         "Volumen Nominal [ m³ ]": 1.5, "Cantidad [ pcs ]": 20,
@@ -57,7 +70,9 @@ def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None):
 
 
 def test_formato_anterior_prioriza_columnas_originales():
-    fila = parse_run_file(archivo_run()).productos.iloc[0]
+    resultado = parse_run_file(archivo_run(total_tablas=0))
+    assert not resultado.volumen_nominal_pct_derivado
+    fila = resultado.productos.iloc[0]
     assert fila["calidad"] == "A"
     assert fila["largo_promedio_m"] == 4.01  # no reemplazar por 80/20
     assert fila["volumen_nominal_pct"] == 71.23  # no reemplazar por 1.5*76/2
@@ -66,6 +81,7 @@ def test_formato_anterior_prioriza_columnas_originales():
 def test_nuevos_headers_y_metadatos_con_porcentaje_reexportado():
     resultado = parse_run_file(archivo_run(nuevo=True))
     assert resultado.metadata.run_numero_interno == 401
+    assert not resultado.volumen_nominal_pct_derivado
     fila = resultado.productos.iloc[0]
     assert fila["calidad"] is None
     assert fila["cantidad_pcs"] == 20
@@ -75,9 +91,47 @@ def test_nuevos_headers_y_metadatos_con_porcentaje_reexportado():
     assert fila["volumen_nominal_pct"] == 71.23
 
 
-def test_formato_nuevo_real_exige_porcentaje_no_derivable():
-    with pytest.raises(ValueError, match=r"Volumen Nominal \[ % \] no se puede derivar.*Exporte"):
-        parse_run_file(archivo_run(nuevo=True, porcentaje=False))
+@pytest.mark.parametrize("unidad", ["m³", "m3"])
+def test_deriva_porcentaje_desde_total_tablas_sin_usar_volumen_real_ni_productos(unidad):
+    resultado = parse_run_file(archivo_run(nuevo=True, porcentaje=False, total_tablas=52.39,
+        unidad_total=unidad, cambios={"Volumen Nominal [ m³ ]": 20.29}))
+    assert resultado.volumen_nominal_pct_derivado
+    assert resultado.productos.iloc[0]["volumen_nominal_pct"] == pytest.approx(20.29 / 52.39 * 100)
+
+
+@pytest.mark.parametrize("total", [None, 0, -1, "inválido", "NaN", "inf"])
+def test_error_claro_sin_total_tablas_valido_aunque_exista_total_productos(total):
+    with pytest.raises(ValueError, match=r"no se puede derivar.*Total -> Tablas.*columna C"):
+        parse_run_file(archivo_run(nuevo=True, porcentaje=False, total_tablas=total))
+
+
+def test_total_tablas_con_unidad_incorrecta_no_se_utiliza():
+    with pytest.raises(ValueError, match="no se puede derivar"):
+        parse_run_file(archivo_run(nuevo=True, porcentaje=False, unidad_total="%"))
+
+
+@pytest.mark.parametrize("fila", [18, 19, 25])
+def test_no_usa_total_fuera_de_la_seccion_o_bloque_correcto(fila):
+    wb = openpyxl.load_workbook(archivo_run(nuevo=True, porcentaje=False))
+    wb.active.cell(fila, 1).value = "Otra sección"
+    archivo = BytesIO()
+    wb.save(archivo)
+    wb.close()
+    archivo.seek(0)
+    with pytest.raises(ValueError, match="no se puede derivar"):
+        parse_run_file(archivo)
+
+
+def test_lectura_total_tablas_soporta_filas_desplazadas():
+    wb = openpyxl.load_workbook(archivo_run(nuevo=True, porcentaje=False))
+    wb.active.insert_rows(18, 5)
+    archivo = BytesIO()
+    wb.save(archivo)
+    wb.close()
+    archivo.seek(0)
+    resultado = parse_run_file(archivo)
+    assert resultado.volumen_nominal_pct_derivado
+    assert resultado.productos.iloc[0]["volumen_nominal_pct"] == pytest.approx(1.5 / 2.1 * 100)
 
 
 def test_actualizado_sin_estado_es_error_claro():
@@ -100,12 +154,20 @@ def test_promedio_con_cantidad_cero_y_largo_positivo_es_error():
 def test_volumen_cero_no_intenta_derivar_porcentaje():
     fila = parse_run_file(archivo_run(cambios={"Volumen [ m³ ]": 0})).productos.iloc[0]
     assert fila["volumen_nominal_pct"] == 71.23
-    with pytest.raises(ValueError, match="no se puede derivar"):
-        parse_run_file(archivo_run(nuevo=True, porcentaje=False, cambios={"Volumen [ m³ ]": 0}))
+    resultado = parse_run_file(archivo_run(nuevo=True, porcentaje=False, cambios={"Volumen [ m³ ]": 0}))
+    assert resultado.productos.iloc[0]["volumen_nominal_pct"] == pytest.approx(1.5 / 2.1 * 100)
+
+
+def test_volumen_nominal_cero_deriva_cero():
+    resultado = parse_run_file(archivo_run(nuevo=True, porcentaje=False, cambios={"Volumen Nominal [ m³ ]": 0}))
+    assert resultado.productos.iloc[0]["volumen_nominal_pct"] == 0
+    assert not resultado.productos.iloc[0]["incluido"]
 
 
 def test_columnas_originales_vacias_tienen_prioridad():
-    fila = parse_run_file(archivo_run(cambios={"Largo Promedio [ m ]": None, "Volumen Nominal [ % ]": None})).productos.iloc[0]
+    resultado = parse_run_file(archivo_run(cambios={"Largo Promedio [ m ]": None, "Volumen Nominal [ % ]": None}))
+    assert not resultado.volumen_nominal_pct_derivado
+    fila = resultado.productos.iloc[0]
     assert pd.isna(fila["largo_promedio_m"])
     assert pd.isna(fila["volumen_nominal_pct"])
 

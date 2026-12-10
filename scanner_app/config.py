@@ -56,11 +56,13 @@ RUN_META_COL_VALOR = 2
 # --- Archivos RUN: bloque "Total" (resumen del run completo, filas 18-91 de
 # la columna A) -- a diferencia del bloque de metadata de arriba (etiqueta en
 # columna A, valor en columna B), acá el layout es etiqueta/unidad/valor en
-# columnas A/B/C. Solo se usa "Cortes" (fila 29, sin unidad en B, valor en C)
-# -- verificado en los 354 archivos RUN reales no-Defects de "Run 2026/**".
+# columnas A/B/C. Cortes está en la fila 29; el volumen nominal de Tablas
+# permite derivar el porcentaje nominal cuando falta en Productos.
 RUN_TOTAL_CORTES_FILA = 29
 RUN_TOTAL_CORTES_ETIQUETA = "Cortes"
 RUN_TOTAL_COL_VALOR = 3
+RUN_TOTAL_COL_UNIDAD = 2
+RUN_TOTAL_TABLAS_VOLUMEN_NOMINAL_RUTA = ("Total", "Tablas", "Volumen Nominal")
 
 # --- Archivos RUN: tabla "Productos" (lado derecho) ---
 RUN_PRODUCTOS_FILA_HEADER = 2
@@ -78,18 +80,18 @@ RUN_PRODUCTOS_ANCHO_MAX = 40
 # el scanner exporta las columnas que tenga configuradas en ese momento. A
 # partir del 26-08-2026 los archivos traen 19 columnas (agregaron
 # "Cantidad [ % ]") en vez de las 18 anteriores, y con otro orden. Por eso solo
-# se exige que estén presentes las columnas no derivables; Calidad y Largo
-# Promedio se leen si existen. El resto (conocidas o nuevas) se ignora.
+# se exige que estén presentes las columnas no derivables; Calidad, Largo
+# Promedio y Volumen Nominal [%] se leen si existen. El resto se ignora.
 RUN_PRODUCTOS_HEADERS_REQUERIDOS = [
     "Estado", "Nombre",
     "Volumen Nominal [ m³ ]", "Cantidad [ pcs ]",
     "Largo [ % ]", "Largo [ m ]", "Largo Máximo", "Largo Mínimo",
-    "Volumen Nominal [ % ]", "Volumen [ m³ ]",
+    "Volumen [ m³ ]",
 ]
 
 # Desde noviembre pueden faltar Calidad (None) y Largo Promedio (Largo/Cantidad).
-# Volumen Nominal [%] sigue siendo obligatorio: los valores exportados no
-# permiten reconstruirlo con precisión suficiente (204 RUN, 1.535 filas).
+# Volumen Nominal [%] se deriva usando el total nominal de Total -> Tablas.
+# El redondeo del scanner a dos decimales afecta especialmente los RUN chicos.
 
 # Columnas que aparecen en los archivos reales pero que no se leen. Se listan
 # solo como documentación del formato; su ausencia no impide la carga.

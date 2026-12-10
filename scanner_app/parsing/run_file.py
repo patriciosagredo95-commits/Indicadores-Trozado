@@ -3,6 +3,7 @@ y tabla de productos (lado derecho, "Productos")."""
 
 from dataclasses import dataclass
 from datetime import datetime
+from math import isfinite
 import re
 import unicodedata
 
@@ -21,6 +22,8 @@ from scanner_app.config import (
     RUN_TOTAL_CORTES_ETIQUETA,
     RUN_TOTAL_CORTES_FILA,
     RUN_TOTAL_COL_VALOR,
+    RUN_TOTAL_COL_UNIDAD,
+    RUN_TOTAL_TABLAS_VOLUMEN_NOMINAL_RUTA,
 )
 
 
@@ -40,6 +43,7 @@ class ArchivoRunParseado:
     hoja: str
     metadata: MetadataRun
     productos: pd.DataFrame  # todas las filas leídas (incluidas y excluidas)
+    volumen_nominal_pct_derivado: bool = False
 
 
 def _normalizar_header(valor) -> str:
@@ -104,6 +108,41 @@ def _parse_datetime(valor) -> datetime | None:
     return datetime.strptime(str(valor).strip(), "%d-%m-%Y %H:%M")
 
 
+def _leer_total_tablas_volumen_nominal(ws) -> float:
+    """Lee A/B/C dentro de Total -> Tablas, sin llegar al bloque Productos."""
+    seccion, bloque, campo = map(_normalizar_header, RUN_TOTAL_TABLAS_VOLUMEN_NOMINAL_RUTA)
+    en_total = en_tablas = False
+    for valores in ws.iter_rows(min_col=RUN_META_COL_ETIQUETA, max_col=RUN_TOTAL_COL_VALOR, values_only=True):
+        etiqueta = _normalizar_header(valores[0])
+        if not en_total:
+            en_total = etiqueta == seccion
+            continue
+        if not en_tablas:
+            if not etiqueta:
+                continue
+            if etiqueta != bloque:
+                break
+            en_tablas = True
+            continue
+        unidad = valores[RUN_TOTAL_COL_UNIDAD - RUN_META_COL_ETIQUETA]
+        valor = valores[RUN_TOTAL_COL_VALOR - RUN_META_COL_ETIQUETA]
+        if not etiqueta or (unidad is None and valor is None):
+            break  # fin de Tablas: nunca buscar en Productos ni Rendimiento
+        if etiqueta == campo and _normalizar_header(unidad) == "m3":
+            try:
+                total = float(valor)
+            except (TypeError, ValueError):
+                break
+            if isfinite(total) and total > 0:
+                return total
+            break
+    raise ValueError(
+        "La tabla 'Productos' no tiene 'Volumen Nominal [ % ]' y no se puede derivar: "
+        "falta un total Volumen Nominal válido, mayor que 0 y con unidad m³/m3 "
+        "en 'Total -> Tablas' (columna C). Exporte ese total o la columna original desde el scanner."
+    )
+
+
 def _leer_metadata(ws) -> MetadataRun:
     run_numero_texto = _leer_valor_meta(ws, "run_numero")
     if run_numero_texto is None:
@@ -143,26 +182,19 @@ def _leer_columnas_productos(ws) -> dict[str, int]:
 
     faltantes = [h for h in RUN_PRODUCTOS_HEADERS_REQUERIDOS if _normalizar_header(h) not in columna_por_header]
     if faltantes:
-        detalle = ""
-        if "Volumen Nominal [ % ]" in faltantes:
-            detalle = (
-                " Volumen Nominal [ % ] no se puede derivar con precisión suficiente "
-                "de los volúmenes y porcentajes redondeados del archivo. "
-                "Exporte esta columna desde el scanner."
-            )
         raise ValueError(
             "La tabla 'Productos' no tiene todas las columnas necesarias. "
             f"Faltan: {faltantes!r}. Encontradas: {list(columna_por_header)!r}. "
             "Es probable que el scanner haya exportado el archivo con otra "
-            "configuración de columnas." + detalle
+            "configuración de columnas."
         )
     # Conservar los nombres canónicos para el resto del parser.
-    conocidos = [*RUN_PRODUCTOS_HEADERS_REQUERIDOS, "Calidad", "Largo Promedio [ m ]"]
+    conocidos = [*RUN_PRODUCTOS_HEADERS_REQUERIDOS, "Calidad", "Largo Promedio [ m ]", "Volumen Nominal [ % ]"]
     return {h: columna_por_header[_normalizar_header(h)] for h in conocidos
             if _normalizar_header(h) in columna_por_header}
 
 
-def _leer_productos(ws) -> pd.DataFrame:
+def _leer_productos(ws) -> tuple[pd.DataFrame, bool]:
     col_index = _leer_columnas_productos(ws)
     col_nombre = col_index["Nombre"]
     col_estado = col_index["Estado"]
@@ -174,7 +206,9 @@ def _leer_productos(ws) -> pd.DataFrame:
     col_largo_maximo = col_index["Largo Máximo"]
     col_largo_minimo = col_index["Largo Mínimo"]
     col_largo_promedio_m = col_index.get("Largo Promedio [ m ]")
-    col_volumen_nominal_pct = col_index["Volumen Nominal [ % ]"]
+    col_volumen_nominal_pct = col_index.get("Volumen Nominal [ % ]")
+    derivado = col_volumen_nominal_pct is None
+    total_tablas_nominal_m3 = _leer_total_tablas_volumen_nominal(ws) if derivado else None
     col_volumen_m3 = col_index["Volumen [ m³ ]"]  # solo para el agregado a nivel de run, no se persiste por producto
 
     filas = []
@@ -211,14 +245,17 @@ def _leer_productos(ws) -> pd.DataFrame:
                 "largo_maximo": ws.cell(row=fila, column=col_largo_maximo).value,
                 "largo_minimo": ws.cell(row=fila, column=col_largo_minimo).value,
                 "largo_promedio_m": largo_promedio_m,
-                "volumen_nominal_pct": ws.cell(row=fila, column=col_volumen_nominal_pct).value,
+                "volumen_nominal_pct": (
+                    (volumen_nominal_m3 or 0) / total_tablas_nominal_m3 * 100
+                    if derivado else ws.cell(row=fila, column=col_volumen_nominal_pct).value
+                ),
                 "volumen_m3": ws.cell(row=fila, column=col_volumen_m3).value,
                 "incluido": incluido,
             }
         )
         fila += 1
 
-    return pd.DataFrame(filas)
+    return pd.DataFrame(filas), derivado
 
 
 def parse_run_file(archivo) -> ArchivoRunParseado:
@@ -228,7 +265,8 @@ def parse_run_file(archivo) -> ArchivoRunParseado:
         hoja = wb.sheetnames[0]
         ws = wb[hoja]
         metadata = _leer_metadata(ws)
-        productos = _leer_productos(ws)
-        return ArchivoRunParseado(hoja=hoja, metadata=metadata, productos=productos)
+        productos, derivado = _leer_productos(ws)
+        return ArchivoRunParseado(hoja=hoja, metadata=metadata, productos=productos,
+                                 volumen_nominal_pct_derivado=derivado)
     finally:
         wb.close()

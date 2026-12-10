@@ -127,7 +127,7 @@ def libro_run(numero=401):
                 "Volumen Nominal [ m³ ]": 1.5, "Cantidad [ pcs ]": 20, "Largo [ % ]": 75,
                 "Largo [ m ]": 80, "Largo Máximo": 4000, "Largo Mínimo": 4000,
                 "Largo Promedio [ m ]": 4, "Volumen Nominal [ % ]": 75, "Volumen [ m³ ]": 2}
-    for col, header in enumerate(RUN_PRODUCTOS_HEADERS_REQUERIDOS, start=5):
+    for col, header in enumerate([*RUN_PRODUCTOS_HEADERS_REQUERIDOS, "Volumen Nominal [ % ]"], start=5):
         ws.cell(2, col, header)
         ws.cell(3, col, producto[header])
     archivo = BytesIO()
@@ -187,6 +187,39 @@ def test_carga_reutiliza_parser_validador_y_clasificador(banco, monkeypatch):
     monkeypatch.setattr(sync, "ingest_run", cargar)
     assert sync.procesar_archivo(banco, FUENTE, item()) == "cargado"
     assert registro(banco)["run_numero"] == 401
+
+
+@pytest.mark.parametrize("advertencias", [[], ["Advertencia previa de escuadría."]])
+def test_carga_con_porcentaje_derivado_registra_origen_y_conserva_advertencias(banco, monkeypatch, advertencias):
+    wb = openpyxl.load_workbook(libro_run())
+    ws = wb.active
+    for columna in range(5, ws.max_column + 1):
+        if ws.cell(2, columna).value == "Volumen Nominal [ % ]":
+            ws.delete_cols(columna)
+            break
+    for fila, etiqueta, unidad, valor in [(18, "Total", "Total", "Total"),
+        (19, "Tablas", None, None), (20, "Cantidad", "piezas", 20),
+        (21, "Largo", "m", 80), (22, "Área", "m2", 1),
+        (23, "Volumen", "m3", 99), (24, "Área nominal", "m2", 1),
+        (25, "Volumen Nominal", "m3", 2)]:
+        ws.cell(fila, 1, etiqueta)
+        ws.cell(fila, 2, unidad)
+        ws.cell(fila, 3, valor)
+    archivo = BytesIO()
+    archivo.name = BUENO
+    wb.save(archivo)
+    wb.close()
+    archivo.seek(0)
+    monkeypatch.setattr(sync, "descargar", lambda *args: archivo)
+    monkeypatch.setattr(sync.validator, "validar_run", lambda *args, **kwargs:
+                        sync.validator.ResultadoValidacion(advertencias=advertencias))
+    ingest = MagicMock()
+    monkeypatch.setattr(sync, "ingest_run", ingest)
+    assert sync.procesar_archivo(banco, FUENTE, item()) == "cargado"
+    detalle = registro(banco)["detalle"]
+    assert detalle == " ".join([*advertencias,
+        "Volumen Nominal [%] calculado desde el total de Tablas (formato del scanner desde 26-11-2026)"])
+    assert ingest.call_args.args[2].volumen_nominal_pct_derivado
 
 
 def test_error_hace_rollback_y_permite_siguiente(banco, monkeypatch):
