@@ -1,6 +1,6 @@
 """AppTest de todas las páginas, con base y Drive simulados."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -70,6 +70,18 @@ def test_paginas_con_datos(pagina, datos):
         assert all(m.proto.show_border for m in app.metric)
 
 
+@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra"])
+def test_paginas_y_graficos_con_calidad_none(pagina, datos, monkeypatch):
+    datos["calidad"] = None
+    maestra = master_repo.get_all(None)
+    maestra["calidad"] = None
+    monkeypatch.setattr(master_repo, "get_all", lambda *args: maestra.copy())
+    app = AppTest.from_file(str(ROOT / "app_pages" / f"{pagina}.py")).run(timeout=20)
+    assert not app.exception, [e.message for e in app.exception]
+    if pagina != "tabla_maestra":
+        assert app.metric
+
+
 @pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra", "cargas"])
 def test_paginas_vacias(pagina, monkeypatch):
     monkeypatch.setattr(facts_repo, "load_production", lambda *a, **kw: pd.DataFrame())
@@ -92,12 +104,30 @@ def test_navegacion_y_frescura(datos, monkeypatch):
 
 def test_cargas_sin_credenciales(datos):
     app = AppTest.from_file(str(ROOT / "app_pages/cargas.py")).run(timeout=20)
-    assert any("no está configurada" in m.value for m in app.info)
-    assert app.button[0].label == "Sincronizar ahora" and app.button[0].disabled
+    assert any("cada 15 minutos" in m.value for m in app.info)
+    assert not any(b.label == "Sincronizar ahora" for b in app.button)
+    assert any("PC de planta esté encendido" in w.value for w in app.warning)
+
+
+@pytest.mark.parametrize("horas,advertir", [(1, False), (3, True)])
+def test_cargas_remota_muestra_estado_conflictos_e_historial(datos, monkeypatch, horas, advertir):
+    final = datetime.now(timezone.utc) - timedelta(hours=horas)
+    monkeypatch.setattr(drive_repo, "estado", lambda conn: dict(iniciado_en=final, finalizado_en=final, detalle=None, cargados=3))
+    monkeypatch.setattr(drive_repo, "archivos", lambda conn: [dict(
+        drive_file_id="local:RUN_401.xlsx", nombre="RUN_401.xlsx", ruta_carpeta="Trozado",
+        estado="conflicto", run_numero=401, detalle="Revisar versión", procesado_en=final)])
+    app = AppTest.from_file(str(ROOT / "app_pages/cargas.py")).run(timeout=20)
+    assert not app.exception
+    assert any("Última sincronización finalizada" in c.value for c in app.caption)
+    assert any("Para reemplazar, use la app en el PC de planta" in c.value for c in app.caption)
+    assert not any("Sincronizar" in b.label or "Reemplazar" in b.label for b in app.button)
+    assert any("más de 2 horas" in w.value for w in app.warning) is advertir
+    assert app.metric[0].value == "3" and app.metric[1].value == "1"
+    assert app.dataframe
 
 
 def test_conflicto_con_dialogo(datos, monkeypatch):
-    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: ({}, "root"))
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: drive_sync.FuenteDriveAPI(MagicMock(), "root"))
     fila = dict(drive_file_id="id", nombre="RUN_401_ACTUALIZADO.xlsx", ruta_carpeta="Trozado/12 Diciembre",
                 estado="conflicto", run_numero=401, detalle="RUN_401 ya existe como RUN_401.xlsx.",
                 procesado_en=datetime.now(timezone.utc))
@@ -115,10 +145,10 @@ def test_conflicto_con_dialogo(datos, monkeypatch):
 
 
 def test_inicio_con_drive_simulado(datos, monkeypatch):
-    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: ({}, "root"))
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: drive_sync.FuenteDriveAPI(MagicMock(), "root"))
     monkeypatch.setattr(sync_ui, "motor", MagicMock())
     service = MagicMock()
-    monkeypatch.setattr(sync_ui, "crear_servicio", lambda creds: service)
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: drive_sync.FuenteDriveAPI(service, "root"))
     sincronizar = MagicMock(return_value=drive_sync.ResultadoSync())
     monkeypatch.setattr(sync_ui, "sincronizar", sincronizar)
     app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=20)
@@ -149,9 +179,9 @@ def test_error_de_base_muestra_mensaje_simple(pagina, datos, monkeypatch):
 
 
 def test_falla_de_drive_no_interrumpe_dashboard(datos, monkeypatch):
-    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: ({}, "root"))
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: drive_sync.FuenteDriveAPI(MagicMock(), "root"))
     monkeypatch.setattr(sync_ui, "motor", MagicMock())
-    monkeypatch.setattr(sync_ui, "crear_servicio", MagicMock(side_effect=RuntimeError("sin red")))
+    monkeypatch.setattr(sync_ui, "sincronizar", MagicMock(side_effect=RuntimeError("sin red")))
     app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=20)
     assert not app.exception
     assert app.metric

@@ -29,6 +29,21 @@ _COLUMNAS_MAESTRA = [
 ]
 
 
+def totales_run(archivo_parseado: ArchivoRunParseado) -> dict:
+    """Los mismos agregados para persistir y reconocer un RUN renombrado.
+
+    Solo se suman filas incluidas, igual que en la carga histórica.
+    """
+    productos = archivo_parseado.productos.loc[archivo_parseado.productos["incluido"]]
+    return {
+        "cantidad_total_pcs": int(productos["cantidad_pcs"].sum()) if len(productos) else 0,
+        "largo_total_m": float(productos["largo_m"].sum()) if len(productos) else 0.0,
+        "volumen_total_m3": float(productos["volumen_m3"].sum()) if len(productos) else 0.0,
+        "volumen_nominal_total_m3": float(productos["volumen_nominal_m3"].sum()) if len(productos) else 0.0,
+        "total_cortes": archivo_parseado.metadata.total_cortes,
+    }
+
+
 def ingest_run(
     conn,
     nombre_parseado: NombreArchivoRun,
@@ -74,11 +89,7 @@ def ingest_run(
         "operador": metadata.operador,
         "hora_comienzo": metadata.comienzo,
         "hora_fin": metadata.fin,
-        "cantidad_total_pcs": int(productos_incluidos["cantidad_pcs"].sum()) if len(productos_incluidos) else 0,
-        "largo_total_m": float(productos_incluidos["largo_m"].sum()) if len(productos_incluidos) else 0.0,
-        "volumen_total_m3": float(productos_incluidos["volumen_m3"].sum()) if len(productos_incluidos) else 0.0,
-        "volumen_nominal_total_m3": float(productos_incluidos["volumen_nominal_m3"].sum()) if len(productos_incluidos) else 0.0,
-        "total_cortes": metadata.total_cortes,
+        **totales_run(archivo_parseado),
         "filas_activas": int(len(productos_incluidos)),
         "filas_excluidas": int(len(archivo_parseado.productos) - len(productos_incluidos)),
         "productos_nuevos": len(nombres_nuevos),

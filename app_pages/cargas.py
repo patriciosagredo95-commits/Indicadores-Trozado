@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pandas as pd
 import streamlit as st
 
@@ -7,13 +9,13 @@ from scanner_app.db import get_conn
 from scanner_app.repository import drive_repo, runs_repo
 from scanner_app.sync_ui import configuracion_drive, ejecutar_sync
 
-encabezado("Cargas", "Los archivos RUN de Trozado se revisan automáticamente desde Google Drive cada 10 minutos al usar la aplicación.")
+encabezado("Cargas", "Estado de la carga automática de los archivos RUN de Trozado desde Google Drive.")
 
 configurada = configuracion_drive() is not None
 if not configurada:
-    st.info("La sincronización con Drive no está configurada. Complete las secciones gcp_service_account y drive en los secretos de la aplicación. Los datos ya cargados siguen disponibles.")
+    st.info("La carga automática se ejecuta desde el PC de planta cada 15 minutos")
 
-if st.button("Sincronizar ahora", icon=":material/sync:", type="primary", disabled=not configurada):
+if configurada and st.button("Sincronizar ahora", icon=":material/sync:", type="primary"):
     ejecutar_sync()
 
 try:
@@ -30,13 +32,20 @@ if estado:
 
     final = estado["finalizado_en"]
     fecha = final.astimezone(ZoneInfo("America/Santiago")).strftime("%d-%m-%Y %H:%M") if final else "en curso"
-    st.caption(f"Última revisión finalizada: {fecha} · Hora de Chile")
+    st.caption(f"Última sincronización finalizada: {fecha} · Hora de Chile")
     if final is None or estado["iniciado_en"] > final:
-        st.info("Hay una revisión en curso o interrumpida. Puede volver a sincronizar cuando termine la sesión anterior.")
+        st.info("Hay una revisión en curso o interrumpida.")
     if estado["detalle"]:
         st.warning(estado["detalle"])
 else:
     st.caption("Última sincronización: aún no se ha realizado.")
+
+if not configurada:
+    ultima = estado.get("finalizado_en") if estado else None
+    if ultima is None:
+        st.warning("Aún no se ha realizado una sincronización; verifique que el PC de planta esté encendido.")
+    elif datetime.now(timezone.utc) - ultima > timedelta(hours=2):
+        st.warning("La última sincronización tiene más de 2 horas; verifique que el PC de planta esté encendido.")
 
 conflictos = [a for a in archivos if a["estado"] == "conflicto"]
 errores = [a for a in archivos if a["estado"] == "error"]
@@ -71,11 +80,13 @@ with pendientes:
             st.markdown(f"**{archivo['nombre']}**")
             st.caption(f"Carpeta: {archivo['ruta_carpeta']}")
             st.warning(archivo["detalle"])
-            if st.button("Reemplazar con la versión de Drive", key=f"reemplazar_{archivo['drive_file_id']}", disabled=not configurada):
+            if not configurada:
+                st.caption("Para reemplazar, use la app en el PC de planta")
+            elif st.button("Reemplazar con la versión de Drive", key=f"reemplazar_{archivo['drive_file_id']}"):
                 st.session_state["cargas_reemplazo"] = archivo
     if errores:
         st.subheader("Archivos con error")
-        st.caption("Corrija el archivo en Drive y vuelva a sincronizar. Se revisará cuando cambie su fecha de modificación o su contenido.")
+        st.caption("Corrija el archivo en Drive. Los archivos con error se reintentan en cada sincronización.")
         st.dataframe(pd.DataFrame(errores)[["nombre", "ruta_carpeta", "detalle", "procesado_en"]], column_config=columnas(), hide_index=True, width="stretch")
 with registro:
     if archivos:
@@ -85,7 +96,7 @@ with registro:
     else:
         st.info("Los archivos aparecerán después de la primera sincronización.")
 
-if st.session_state.get("cargas_reemplazo"):
+if configurada and st.session_state.get("cargas_reemplazo"):
     confirmar_reemplazo(st.session_state["cargas_reemplazo"])
 
 st.subheader("Historial de RUN")

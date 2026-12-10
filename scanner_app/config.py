@@ -71,22 +71,25 @@ RUN_PRODUCTOS_COL_INICIO = 5   # columna E
 # una hoja corrupta que devuelva encabezados indefinidamente.
 RUN_PRODUCTOS_ANCHO_MAX = 40
 
-# Los encabezados se comparan normalizados: espacios/saltos de línea colapsados
-# a un solo espacio y sin espacios al inicio/fin (el archivo real trae los
-# encabezados con un salto de línea antes de la unidad y un espacio al final).
+# Los encabezados se comparan sin distinguir mayúsculas, colapsando espacios
+# y saltos de línea, con m3/m³ y piezas/pcs equivalentes.
 #
 # NI el orden NI el conjunto de columnas son estables entre archivos reales:
 # el scanner exporta las columnas que tenga configuradas en ese momento. A
 # partir del 26-08-2026 los archivos traen 19 columnas (agregaron
 # "Cantidad [ % ]") en vez de las 18 anteriores, y con otro orden. Por eso solo
-# se exige que estén presentes las columnas que efectivamente se leen; el resto
-# (conocidas o nuevas) se ignora.
+# se exige que estén presentes las columnas no derivables; Calidad y Largo
+# Promedio se leen si existen. El resto (conocidas o nuevas) se ignora.
 RUN_PRODUCTOS_HEADERS_REQUERIDOS = [
-    "Estado", "Nombre", "Calidad",
+    "Estado", "Nombre",
     "Volumen Nominal [ m³ ]", "Cantidad [ pcs ]",
     "Largo [ % ]", "Largo [ m ]", "Largo Máximo", "Largo Mínimo",
-    "Largo Promedio [ m ]", "Volumen Nominal [ % ]", "Volumen [ m³ ]",
+    "Volumen Nominal [ % ]", "Volumen [ m³ ]",
 ]
+
+# Desde noviembre pueden faltar Calidad (None) y Largo Promedio (Largo/Cantidad).
+# Volumen Nominal [%] sigue siendo obligatorio: los valores exportados no
+# permiten reconstruirlo con precisión suficiente (204 RUN, 1.535 filas).
 
 # Columnas que aparecen en los archivos reales pero que no se leen. Se listan
 # solo como documentación del formato; su ausencia no impide la carga.

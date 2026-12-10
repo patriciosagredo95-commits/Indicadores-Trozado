@@ -6,15 +6,20 @@ confirme o revierta en otra conexión. Nunca liberar el lock entre archivos.
 """
 
 import hashlib
+from math import isclose
+import os
+from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatch
 from io import BytesIO
+from pathlib import Path
 
 from sqlalchemy import text
 
 from scanner_app.ingest import validator
-from scanner_app.ingest.loader import ingest_run
+from scanner_app.ingest.loader import ingest_run, totales_run
 from scanner_app.parsing.filename import parse_filename
 from scanner_app.parsing.run_file import parse_run_file
 from scanner_app.repository import drive_repo
@@ -23,6 +28,103 @@ DEFAULT_FOLDER_ID = "11bpT2cnen50C1BMORTKMiiUoecSO-bWn"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 LOCK_ID = 714203681
 SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+
+
+class Fuente(ABC):
+    """Metadatos sin descargar y lectura bajo demanda de un RUN."""
+
+    omitidos = 0
+
+    @abstractmethod
+    def listar(self) -> list[dict]: ...
+
+    @abstractmethod
+    def descargar(self, item) -> BytesIO: ...
+
+    def close(self):
+        pass
+
+
+class FuenteDriveAPI(Fuente):
+    def __init__(self, service=None, folder_id=DEFAULT_FOLDER_ID, *, credenciales=None):
+        self.service = service
+        self.folder_id = folder_id
+        self.credenciales = credenciales
+
+    def _servicio(self):
+        if self.service is None:
+            self.service = crear_servicio(self.credenciales)
+        return self.service
+
+    def listar(self):
+        return listar_runs(self._servicio(), self.folder_id)
+
+    def descargar(self, item):
+        return descargar(self._servicio(), item)
+
+    def close(self):
+        if self.service is not None:
+            self.service.close()
+
+
+class FuenteCarpetaLocal(Fuente):
+    def __init__(self, ruta, incluir=None):
+        """incluir: patrón (ej. "Run *") de las subcarpetas de primer nivel a
+        recorrer; deja fuera historia antigua como "Prod. scanner"."""
+        self.ruta = Path(ruta).expanduser().absolute()
+        self.incluir = incluir or None
+        self.validar_acceso()
+
+    def validar_acceso(self):
+        try:
+            # scandir comprueba permisos incluso si la carpeta está vacía.
+            with os.scandir(self.ruta):
+                pass
+        except OSError as exc:
+            raise ValueError("La carpeta local de Trozado no existe o no es accesible. Revise Google Drive para escritorio y la ruta configurada.") from exc
+
+    def listar(self):
+        self.validar_acceso()
+        self.omitidos = 0
+        encontrados = []
+        ahora = datetime.now(timezone.utc).timestamp()
+
+        def fallo_recorrido(exc):
+            raise ValueError("No se pudo recorrer la carpeta local de Trozado. Revise los permisos y Google Drive para escritorio.") from exc
+
+        for carpeta, subcarpetas, nombres in os.walk(self.ruta, onerror=fallo_recorrido):
+            subcarpetas[:] = [n for n in subcarpetas if clasificar_archivo(dict(name=n, mimeType=FOLDER_MIME)) == "carpeta"]
+            if Path(carpeta).name.casefold() == "defectos":
+                subcarpetas[:] = []
+                continue
+            if self.incluir and Path(carpeta) == self.ruta:
+                patron = self.incluir.casefold()
+                subcarpetas[:] = [n for n in subcarpetas if fnmatch(n.casefold(), patron)]
+                continue
+            for nombre in nombres:
+                if clasificar_archivo(dict(name=nombre)) != "run":
+                    continue
+                ruta = Path(carpeta) / nombre
+                mtime = ruta.stat().st_mtime
+                if ahora - mtime < 60:
+                    self.omitidos += 1
+                    continue
+                relativa = ruta.relative_to(self.ruta)
+                encontrados.append(dict(
+                    id="local:" + relativa.as_posix(), name=nombre,
+                    modifiedTime=datetime.fromtimestamp(mtime, timezone.utc).replace(microsecond=0).isoformat(),
+                    md5Checksum=None,
+                    ruta_carpeta=(Path(self.ruta.name) / relativa.parent).as_posix(),
+                ))
+        return sorted(encontrados, key=lambda f: (f["ruta_carpeta"], f["name"], f["id"]))
+
+    def descargar(self, item):
+        relativa = Path(item["id"].removeprefix("local:"))
+        if not item["id"].startswith("local:") or relativa.is_absolute() or ".." in relativa.parts:
+            raise ValueError("La ruta del archivo local no es válida.")
+        archivo = BytesIO((self.ruta / relativa).read_bytes())
+        archivo.name = item["name"]
+        return archivo
 
 
 def crear_servicio(credenciales):
@@ -36,7 +138,7 @@ def crear_servicio(credenciales):
 def clasificar_archivo(item):
     """Devuelve carpeta, run o ignorar. No interpreta el formato del RUN."""
     nombre = item.get("name", "")
-    if item.get("trashed"):
+    if item.get("trashed") or nombre.startswith("~$"):
         return "ignorar"
     if item.get("mimeType") == FOLDER_MIME:
         return "ignorar" if nombre.casefold() == "defectos" else "carpeta"
@@ -105,6 +207,9 @@ def _fecha(valor):
 
 
 def cambio(item, anterior):
+    if anterior is not None and item.get("md5Checksum") is None and anterior["md5"] is None:
+        # La fuente local entrega segundos; timestamptz puede conservar fracciones.
+        return _fecha(item["modifiedTime"]).replace(microsecond=0) != _fecha(anterior["modified_time"]).replace(microsecond=0)
     return anterior is None or (
         _fecha(item["modifiedTime"]) != _fecha(anterior["modified_time"])
         or item.get("md5Checksum") != anterior["md5"]
@@ -134,7 +239,25 @@ class ResultadoSync:
     reciente: bool = False
 
 
-def procesar_archivo(engine, service, item, forzar=False, run_esperado=None):
+def mismo_resumen_run(existente, parseado):
+    """Fecha interna y totales; tolerancia de media unidad de NUMERIC en runs.
+
+    Los conteos son exactos. Un total desconocido nunca prueba equivalencia.
+    """
+    comienzo = parseado.metadata.comienzo
+    if comienzo is None or str(existente.get("fecha")) != comienzo.date().isoformat():
+        return False
+    tolerancias = {"cantidad_total_pcs": 0, "largo_total_m": 0.005,
+                   "volumen_total_m3": 0.00005, "volumen_nominal_total_m3": 0.00005,
+                   "total_cortes": 0}
+    for campo, valor in totales_run(parseado).items():
+        previo = existente.get(campo)
+        if previo is None or not isclose(float(previo), float(valor), rel_tol=0, abs_tol=tolerancias[campo] + 1e-10):
+            return False
+    return True
+
+
+def procesar_archivo(engine, fuente, item, forzar=False, run_esperado=None):
     registro = dict(
         drive_file_id=item["id"], nombre=item["name"], ruta_carpeta=item["ruta_carpeta"],
         modified_time=_fecha(item["modifiedTime"]), md5=item.get("md5Checksum"),
@@ -142,7 +265,7 @@ def procesar_archivo(engine, service, item, forzar=False, run_esperado=None):
     )
     try:
         nombre = parse_filename(item["name"])
-        with descargar(service, item) as archivo:
+        with fuente.descargar(item) as archivo:
             parseado = parse_run_file(archivo)
         numero = parseado.metadata.run_numero_interno
         registro["run_numero"] = numero
@@ -150,10 +273,15 @@ def procesar_archivo(engine, service, item, forzar=False, run_esperado=None):
             raise ValueError("El número de RUN cambió. Vuelva a revisar el conflicto antes de reemplazar.")
         # Una transacción incluye los productos, el RUN y su estado de Drive.
         with engine.begin() as conn:
-            existente = conn.execute(text("SELECT nombre_archivo FROM runs WHERE run_numero = :n"), {"n": numero}).scalar()
+            existente = conn.execute(text("SELECT * FROM runs WHERE run_numero = :n"), {"n": numero}).mappings().first()
             if existente is not None and not forzar:
-                registro["estado"] = "ya_cargado" if existente == item["name"] else "conflicto"
-                registro["detalle"] = None if existente == item["name"] else f"RUN_{numero} ya existe como {existente}."
+                nombre_previo = existente["nombre_archivo"]
+                if nombre_previo == item["name"]:
+                    registro.update(estado="ya_cargado", detalle=None)
+                elif mismo_resumen_run(existente, parseado):
+                    registro.update(estado="ya_cargado", detalle=f"Cargado antes como {nombre_previo}")
+                else:
+                    registro.update(estado="conflicto", detalle=f"RUN_{numero} ya existe como {nombre_previo}.")
             else:
                 validacion = validator.validar_run(conn, nombre, parseado, permitir_duplicado=forzar)
                 if validacion.errores:
@@ -169,7 +297,7 @@ def procesar_archivo(engine, service, item, forzar=False, run_esperado=None):
     return registro["estado"]
 
 
-def sincronizar(engine, service, folder_id=DEFAULT_FOLDER_ID, *, automatico=False, progreso=None, reemplazo=None):
+def sincronizar(engine, fuente, *, automatico=False, progreso=None, reemplazo=None, reprocesar=()):
     """reemplazo es la fila de conflicto que la persona confirmó en pantalla."""
     resultado = ResultadoSync()
     with bloqueo(engine) as adquirido:
@@ -186,7 +314,7 @@ def sincronizar(engine, service, folder_id=DEFAULT_FOLDER_ID, *, automatico=Fals
             if reemplazo is None:
                 drive_repo.iniciar(conn)
         try:
-            candidatos = listar_runs(service, folder_id)
+            candidatos = fuente.listar()
             if reemplazo is not None:
                 vigente = anteriores.get(reemplazo["drive_file_id"])
                 candidatos = [f for f in candidatos if f["id"] == reemplazo["drive_file_id"]]
@@ -201,13 +329,14 @@ def sincronizar(engine, service, folder_id=DEFAULT_FOLDER_ID, *, automatico=Fals
                 if reemplazo is not None
                 or cambio(f, anteriores.get(f["id"]))
                 or anteriores[f["id"]].get("estado") == "error"
+                or anteriores[f["id"]].get("estado") in reprocesar
             ]
-            resultado.omitidos = len(candidatos) - len(nuevos)
+            resultado.omitidos = len(candidatos) - len(nuevos) + fuente.omitidos
             for i, item in enumerate(nuevos):
                 if progreso:
                     progreso(i, len(nuevos), item["name"])
                 estado = procesar_archivo(
-                    engine, service, item, forzar=reemplazo is not None,
+                    engine, fuente, item, forzar=reemplazo is not None,
                     run_esperado=reemplazo["run_numero"] if reemplazo else None,
                 )
                 resultado.estados[estado] += 1
@@ -216,7 +345,7 @@ def sincronizar(engine, service, folder_id=DEFAULT_FOLDER_ID, *, automatico=Fals
         except Exception:
             if reemplazo is None:
                 with engine.begin() as conn:
-                    drive_repo.finalizar(conn, resultado.estados["cargado"], "No se pudo completar la revisión de Drive. Revise la conexión y los permisos de la cuenta de servicio.")
+                    drive_repo.finalizar(conn, resultado.estados["cargado"], "No se pudo completar la sincronización. Revise la conexión y el acceso a la fuente de archivos en el PC de planta.")
             raise
         if reemplazo is None:
             with engine.begin() as conn:

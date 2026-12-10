@@ -1,0 +1,172 @@
+"""Formatos del scanner y pipeline aislado, sin archivos ni base de producción."""
+
+from datetime import datetime
+from io import BytesIO
+from unittest.mock import MagicMock
+
+import openpyxl
+import pandas as pd
+import pytest
+from sqlalchemy import create_engine, text
+
+from scanner_app.config import RUN_META_FILAS
+from scanner_app.db_utils import registros_sql
+from scanner_app.ingest import loader, validator
+from scanner_app.ingest.clasificador import clasificar_run
+from scanner_app.parsing.filename import parse_filename
+from scanner_app.parsing.run_file import parse_run_file
+from scanner_app.repository import facts_repo, master_repo, runs_repo
+
+
+def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    valores = dict(run_numero="RUN_401", estado="Activo", operador="Prueba", turno="día",
+                   comienzo=datetime(2026, 12, 7, 8), fin=datetime(2026, 12, 7, 9))
+    for campo, (fila, etiqueta) in RUN_META_FILAS.items():
+        ws.cell(fila, 1, "Ejecutar" if nuevo and campo == "run_numero" else etiqueta)
+        ws.cell(fila, 2, valores[campo])
+    ws.cell(29, 1, "Cortes")
+    ws.cell(29, 3, 120)
+    producto = {
+        "Estado": "Activo", "Nombre": "BL_21X100_Base", "Calidad": "A",
+        "Volumen Nominal [ m³ ]": 1.5, "Cantidad [ pcs ]": 20,
+        "Largo [ % ]": 75, "Largo [ m ]": 80,
+        "Largo Máximo": 4000, "Largo Mínimo": 4000,
+        "Largo Promedio [ m ]": 4.01, "Volumen Nominal [ % ]": 71.23,
+        "Volumen [ m³ ]": 2, "Volumen [ % ]": 76,
+    }
+    producto.update(cambios or {})
+    if nuevo:
+        del producto["Calidad"]
+        del producto["Largo Promedio [ m ]"]
+    if not porcentaje:
+        del producto["Volumen Nominal [ % ]"]
+    if not estado:
+        del producto["Estado"]
+    for col, (header, valor) in enumerate(reversed(list(producto.items())), 5):
+        if nuevo:
+            header = header.replace("m³", "m3").replace("pcs", "piezas").casefold()
+        ws.cell(2, col, "  " + header.replace(" [", "\n[ ") + "  ")
+        ws.cell(3, col, valor)
+    archivo = BytesIO()
+    wb.save(archivo)
+    wb.close()
+    archivo.seek(0)
+    return archivo
+
+
+def test_formato_anterior_prioriza_columnas_originales():
+    fila = parse_run_file(archivo_run()).productos.iloc[0]
+    assert fila["calidad"] == "A"
+    assert fila["largo_promedio_m"] == 4.01  # no reemplazar por 80/20
+    assert fila["volumen_nominal_pct"] == 71.23  # no reemplazar por 1.5*76/2
+
+
+def test_nuevos_headers_y_metadatos_con_porcentaje_reexportado():
+    resultado = parse_run_file(archivo_run(nuevo=True))
+    assert resultado.metadata.run_numero_interno == 401
+    fila = resultado.productos.iloc[0]
+    assert fila["calidad"] is None
+    assert fila["cantidad_pcs"] == 20
+    assert fila["volumen_nominal_m3"] == 1.5
+    assert fila["largo_minimo"] == 4000
+    assert fila["largo_promedio_m"] == 4
+    assert fila["volumen_nominal_pct"] == 71.23
+
+
+def test_formato_nuevo_real_exige_porcentaje_no_derivable():
+    with pytest.raises(ValueError, match=r"Volumen Nominal \[ % \] no se puede derivar.*Exporte"):
+        parse_run_file(archivo_run(nuevo=True, porcentaje=False))
+
+
+def test_actualizado_sin_estado_es_error_claro():
+    with pytest.raises(ValueError, match=r"Faltan: \['Estado'"):
+        parse_run_file(archivo_run(nuevo=True, estado=False, porcentaje=False))
+
+
+@pytest.mark.parametrize("cantidad,largo,esperado", [(0, 0, 0), (3, 10, 10 / 3), (37, 72.70, 72.70 / 37)])
+def test_deriva_promedio_sin_division_por_cero(cantidad, largo, esperado):
+    fila = parse_run_file(archivo_run(nuevo=True, cambios={"Cantidad [ pcs ]": cantidad, "Largo [ m ]": largo})).productos.iloc[0]
+    assert fila["largo_promedio_m"] == pytest.approx(esperado)
+    assert bool(fila["incluido"]) == (cantidad > 0)
+
+
+def test_promedio_con_cantidad_cero_y_largo_positivo_es_error():
+    with pytest.raises(ValueError, match="Cantidad es 0"):
+        parse_run_file(archivo_run(nuevo=True, cambios={"Cantidad [ pcs ]": 0}))
+
+
+def test_volumen_cero_no_intenta_derivar_porcentaje():
+    fila = parse_run_file(archivo_run(cambios={"Volumen [ m³ ]": 0})).productos.iloc[0]
+    assert fila["volumen_nominal_pct"] == 71.23
+    with pytest.raises(ValueError, match="no se puede derivar"):
+        parse_run_file(archivo_run(nuevo=True, porcentaje=False, cambios={"Volumen [ m³ ]": 0}))
+
+
+def test_columnas_originales_vacias_tienen_prioridad():
+    fila = parse_run_file(archivo_run(cambios={"Largo Promedio [ m ]": None, "Volumen Nominal [ % ]": None})).productos.iloc[0]
+    assert pd.isna(fila["largo_promedio_m"])
+    assert pd.isna(fila["volumen_nominal_pct"])
+
+
+def test_calidad_none_en_validador_clasificador_y_loader(monkeypatch):
+    parseado = parse_run_file(archivo_run(nuevo=True))
+    nombre = parse_filename("RUN_401--2026-12-07--21x100.xlsx")
+    monkeypatch.setattr(runs_repo, "exists_run_numero", lambda *args: False)
+    assert validator.validar_run(None, nombre, parseado).es_valido
+    clasificado = clasificar_run(parseado.productos)
+    assert clasificado.iloc[0]["calidad"] is None
+    assert clasificado.iloc[0]["asignacion"] == "PRODUCTO PRINCIPAL"
+    monkeypatch.setattr(master_repo, "existen_nombres", lambda *args: set())
+    maestra, facts, run = MagicMock(), MagicMock(), MagicMock(return_value=1)
+    monkeypatch.setattr(master_repo, "bulk_upsert", maestra)
+    monkeypatch.setattr(facts_repo, "bulk_insert_facts", facts)
+    monkeypatch.setattr(runs_repo, "insert_run", run)
+    assert loader.ingest_run(None, nombre, parseado) == 1
+    assert registros_sql(maestra.call_args.args[1])[0]["calidad"] is None
+    registro = registros_sql(facts.call_args.args[1])[0]
+    assert registro["calidad"] is None
+    assert registro["largo_promedio_m"] == 4
+    assert registro["volumen_nominal_pct"] == pytest.approx(.7123)
+    assert run.call_args.args[1]["cantidad_total_pcs"] == 20
+
+
+def test_maestra_conserva_calidad_existente_y_acepta_producto_sin_calidad():
+    engine = create_engine("sqlite://")
+    class Adaptador:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, params):
+            return self.conn.execute(text(str(sql).replace("now()", "CURRENT_TIMESTAMP")), params)
+
+    registro = dict(nombre="Producto", escuadria="21x100", espesor_mm=21, ancho_mm=100,
+                    calidad="A", tipo="BLANK", asignacion="PRODUCTO PRINCIPAL",
+                    destino_recuperacion=None, fecha_referencia=datetime(2026, 12, 7).date())
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("""CREATE TABLE master_products (
+                nombre TEXT PRIMARY KEY, escuadria TEXT, espesor_mm NUMERIC, ancho_mm NUMERIC,
+                calidad TEXT, tipo TEXT, asignacion TEXT, destino_recuperacion TEXT,
+                fecha_referencia DATE, actualizado_en TEXT)""")
+            adaptado = Adaptador(conn)
+            master_repo.upsert(adaptado, registro)
+            master_repo.bulk_upsert(adaptado, pd.DataFrame([{**registro, "calidad": None}]))
+            assert master_repo.get_by_nombre(conn, "Producto")["calidad"] == "A"
+            master_repo.upsert(adaptado, {**registro, "calidad": "B"})
+            assert master_repo.get_by_nombre(conn, "Producto")["calidad"] == "B"
+            master_repo.upsert(adaptado, {**registro, "nombre": "Nuevo", "calidad": None})
+            assert master_repo.get_by_nombre(conn, "Nuevo")["calidad"] is None
+    finally:
+        engine.dispose()
+
+
+def test_totales_usan_solo_filas_incluidas():
+    parseado = parse_run_file(archivo_run())
+    excluido = parseado.productos.iloc[0].copy()
+    excluido["incluido"] = False
+    excluido["volumen_m3"] = 100
+    parseado.productos.loc[1] = excluido
+    assert loader.totales_run(parseado) == dict(cantidad_total_pcs=20, largo_total_m=80,
+        volumen_total_m3=2, volumen_nominal_total_m3=1.5, total_cortes=120)

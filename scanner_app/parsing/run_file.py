@@ -3,6 +3,8 @@ y tabla de productos (lado derecho, "Productos")."""
 
 from dataclasses import dataclass
 from datetime import datetime
+import re
+import unicodedata
 
 import openpyxl
 import pandas as pd
@@ -41,25 +43,27 @@ class ArchivoRunParseado:
 
 
 def _normalizar_header(valor) -> str:
-    """Colapsa saltos de línea y espacios repetidos a un solo espacio: el archivo
-    trae los encabezados con un salto de línea antes de la unidad y un espacio al
-    final, y así quedan comparables con RUN_PRODUCTOS_HEADERS_REQUERIDOS."""
+    """Clave comparable para las variantes de encabezados del scanner."""
     if valor is None:
         return ""
-    return " ".join(str(valor).split())
+    texto = unicodedata.normalize("NFKC", str(valor)).casefold()
+    return re.sub(r"\bpiezas\b", "pcs", " ".join(texto.split()))
 
 
 def _leer_valor_meta(ws, campo: str) -> str | None:
     fila_esperada, etiqueta_esperada = RUN_META_FILAS[campo]
+    etiquetas = {etiqueta_esperada}
+    if campo == "run_numero":
+        etiquetas.add("Ejecutar")  # exportación desde el 26-11-2026
     etiqueta_en_fila = ws.cell(row=fila_esperada, column=RUN_META_COL_ETIQUETA).value
-    if etiqueta_en_fila is not None and str(etiqueta_en_fila).strip() == etiqueta_esperada:
+    if etiqueta_en_fila is not None and str(etiqueta_en_fila).strip() in etiquetas:
         return ws.cell(row=fila_esperada, column=RUN_META_COL_VALOR).value
 
     # Fallback: la posición fija no coincidió (layout pudo haberse corrido);
     # escanear toda la columna A buscando la etiqueta exacta.
     for fila in range(1, ws.max_row + 1):
         valor = ws.cell(row=fila, column=RUN_META_COL_ETIQUETA).value
-        if valor is not None and str(valor).strip() == etiqueta_esperada:
+        if valor is not None and str(valor).strip() in etiquetas:
             return ws.cell(row=fila, column=RUN_META_COL_VALOR).value
 
     raise ValueError(
@@ -137,29 +141,39 @@ def _leer_columnas_productos(ws) -> dict[str, int]:
             break
         columna_por_header.setdefault(header, columna)
 
-    faltantes = [h for h in RUN_PRODUCTOS_HEADERS_REQUERIDOS if h not in columna_por_header]
+    faltantes = [h for h in RUN_PRODUCTOS_HEADERS_REQUERIDOS if _normalizar_header(h) not in columna_por_header]
     if faltantes:
+        detalle = ""
+        if "Volumen Nominal [ % ]" in faltantes:
+            detalle = (
+                " Volumen Nominal [ % ] no se puede derivar con precisión suficiente "
+                "de los volúmenes y porcentajes redondeados del archivo. "
+                "Exporte esta columna desde el scanner."
+            )
         raise ValueError(
             "La tabla 'Productos' no tiene todas las columnas necesarias. "
             f"Faltan: {faltantes!r}. Encontradas: {list(columna_por_header)!r}. "
             "Es probable que el scanner haya exportado el archivo con otra "
-            "configuración de columnas."
+            "configuración de columnas." + detalle
         )
-    return columna_por_header
+    # Conservar los nombres canónicos para el resto del parser.
+    conocidos = [*RUN_PRODUCTOS_HEADERS_REQUERIDOS, "Calidad", "Largo Promedio [ m ]"]
+    return {h: columna_por_header[_normalizar_header(h)] for h in conocidos
+            if _normalizar_header(h) in columna_por_header}
 
 
 def _leer_productos(ws) -> pd.DataFrame:
     col_index = _leer_columnas_productos(ws)
     col_nombre = col_index["Nombre"]
     col_estado = col_index["Estado"]
-    col_calidad = col_index["Calidad"]
+    col_calidad = col_index.get("Calidad")
     col_volumen_nominal_m3 = col_index["Volumen Nominal [ m³ ]"]
     col_cantidad_pcs = col_index["Cantidad [ pcs ]"]
     col_largo_pct = col_index["Largo [ % ]"]
     col_largo_m = col_index["Largo [ m ]"]
     col_largo_maximo = col_index["Largo Máximo"]
     col_largo_minimo = col_index["Largo Mínimo"]
-    col_largo_promedio_m = col_index["Largo Promedio [ m ]"]
+    col_largo_promedio_m = col_index.get("Largo Promedio [ m ]")
     col_volumen_nominal_pct = col_index["Volumen Nominal [ % ]"]
     col_volumen_m3 = col_index["Volumen [ m³ ]"]  # solo para el agregado a nivel de run, no se persiste por producto
 
@@ -172,6 +186,15 @@ def _leer_productos(ws) -> pd.DataFrame:
         cantidad_pcs = ws.cell(row=fila, column=col_cantidad_pcs).value or 0
         volumen_nominal_m3 = ws.cell(row=fila, column=col_volumen_nominal_m3).value
         estado = ws.cell(row=fila, column=col_estado).value
+        largo_m = ws.cell(row=fila, column=col_largo_m).value
+        if col_largo_promedio_m is not None:
+            largo_promedio_m = ws.cell(row=fila, column=col_largo_promedio_m).value
+        elif cantidad_pcs:
+            largo_promedio_m = (largo_m or 0) / cantidad_pcs
+        elif not largo_m:
+            largo_promedio_m = 0.0
+        else:
+            raise ValueError(f"No se puede derivar Largo Promedio en la fila {fila}: Cantidad es 0 y Largo no es 0.")
         # Regla de inclusión: solo Cantidad y Volumen Nominal > 0 -- el campo
         # Estado NO se usa para filtrar (confirmado contra RUN_2830--EJEMPLO,
         # que incluye una fila "Inactivo" con cantidad y volumen > 0).
@@ -180,14 +203,14 @@ def _leer_productos(ws) -> pd.DataFrame:
             {
                 "nombre": str(nombre).strip(),
                 "estado": estado,
-                "calidad": ws.cell(row=fila, column=col_calidad).value,
+                "calidad": ws.cell(row=fila, column=col_calidad).value if col_calidad else None,
                 "volumen_nominal_m3": volumen_nominal_m3,
                 "cantidad_pcs": cantidad_pcs,
                 "largo_pct": ws.cell(row=fila, column=col_largo_pct).value,
-                "largo_m": ws.cell(row=fila, column=col_largo_m).value,
+                "largo_m": largo_m,
                 "largo_maximo": ws.cell(row=fila, column=col_largo_maximo).value,
                 "largo_minimo": ws.cell(row=fila, column=col_largo_minimo).value,
-                "largo_promedio_m": ws.cell(row=fila, column=col_largo_promedio_m).value,
+                "largo_promedio_m": largo_promedio_m,
                 "volumen_nominal_pct": ws.cell(row=fila, column=col_volumen_nominal_pct).value,
                 "volumen_m3": ws.cell(row=fila, column=col_volumen_m3).value,
                 "incluido": incluido,
@@ -201,8 +224,11 @@ def _leer_productos(ws) -> pd.DataFrame:
 def parse_run_file(archivo) -> ArchivoRunParseado:
     """archivo: ruta o file-like (ej. UploadedFile de Streamlit)."""
     wb = openpyxl.load_workbook(archivo, data_only=True)
-    hoja = wb.sheetnames[0]
-    ws = wb[hoja]
-    metadata = _leer_metadata(ws)
-    productos = _leer_productos(ws)
-    return ArchivoRunParseado(hoja=hoja, metadata=metadata, productos=productos)
+    try:
+        hoja = wb.sheetnames[0]
+        ws = wb[hoja]
+        metadata = _leer_metadata(ws)
+        productos = _leer_productos(ws)
+        return ArchivoRunParseado(hoja=hoja, metadata=metadata, productos=productos)
+    finally:
+        wb.close()
