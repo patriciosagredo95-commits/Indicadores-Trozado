@@ -82,14 +82,14 @@ tarjetas([
     dict(etiqueta="Volumen", valor=numero(resumen.volumen_nominal_m3), unidad="m³",
          nota=f"{numero(resumen.num_runs, 0)} RUN · " + variacion(
              resumen.volumen_nominal_m3, float(previo["volumen_nominal_m3"].sum()) if anterior else None, "m³")),
-    indicador("Rendimiento a Blank", "blank"),
+    indicador("Rendimiento a Block", "blank"),
     indicador("Rendimiento a CTK", "ctk"),
 ])
 
 # Incluye los días con solo rechazos para que todos los gráficos diarios calcen en fechas.
 fechas = pd.to_datetime(df["fecha"])
 dominio_fechas = [fechas.min().isoformat(), fechas.max().isoformat()]
-grafico("Rendimiento diario", "Rendimiento total (promedio por RUN) y rendimiento a Blank y a CTK (% del volumen) de cada día. Línea punteada: meta (promedio histórico).",
+grafico("Rendimiento diario", "Rendimiento total (promedio por RUN) y rendimiento a Block y a CTK (% del volumen) de cada día. Línea punteada: meta (promedio histórico).",
         charts.rendimiento_diario(serie_diaria_rendimiento(df), meta, rotulo="Meta", dominio_fechas=dominio_fechas))
 grafico("Volumen por día", "Volumen de producción de cada día; excluye siempre las corridas de rechazo.",
         charts.volumen_en_el_tiempo(df, dominio_fechas=dominio_fechas))

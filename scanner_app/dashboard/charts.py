@@ -268,10 +268,10 @@ def metros_lineales_en_el_tiempo(df: pd.DataFrame, agrupacion: str = "Día", *, 
 
 def rendimiento_diario(serie_larga: pd.DataFrame, referencia: float | None = None,
                        rotulo: str = "Referencia", *, dominio_fechas=None) -> alt.Chart:
-    """serie_larga: columnas fecha, serie ('Total'/'Blank'/'CTK'), valor [%].
-    Blank y CTK llevan el mismo color que en la distribución por tipo; el
+    """serie_larga: columnas fecha, serie ('Total'/'Block'/'CTK'), valor [%].
+    Block y CTK llevan el mismo color que en la distribución por tipo; el
     total va en tinta para distinguirlo de ambos."""
-    dominio = ["Total", "Blank", "CTK"]
+    dominio = ["Total", "Block", "CTK"]
     escala = alt.Scale(domain=dominio, range=["#142126", "#2a78d6", "#eb6834"])
 
     grafico = (
@@ -310,10 +310,38 @@ def cortes_en_el_tiempo(df: pd.DataFrame, agrupacion: str = "Día", *, dominio_f
     return linea.properties(height=300, padding=_PADDING_DIARIO)
 
 
+# Nombres de destino que llegan en los RUN y corresponden a otro destino
+# (clave en minúsculas, sin espacios repetidos -> nombre que se muestra).
+_DESTINO_SINONIMOS = {"base americana": "Base", "5 115 709 base": "Base"}
+
+
+def unificar_destinos(destinos: pd.Series, volumen: pd.Series) -> pd.Series:
+    """Une los destinos que solo cambian en mayúsculas o espacios ("mueble" y
+    "Mueble") y los sinónimos de _DESTINO_SINONIMOS ("Base Americana" -> "Base").
+    Fuera de los sinónimos, se muestra la variante de mayor volumen que parte
+    con mayúscula; si ninguna parte con mayúscula, se capitaliza la primera letra."""
+    limpios = destinos.map(lambda v: " ".join(str(v).split()) if pd.notna(v) and str(v).strip() else None)
+    # pandas puede convertir los None en NaN (float): solo los textos son destinos.
+    claves = limpios.map(lambda v: _DESTINO_SINONIMOS.get(v.casefold(), v).casefold() if isinstance(v, str) else None)
+    fijos = {nombre.casefold(): nombre for nombre in _DESTINO_SINONIMOS.values()}
+    nombres = {}
+    grupos = pd.DataFrame({"clave": claves, "nombre": limpios, "volumen": volumen}).dropna(subset=["clave"])
+    for clave, grupo in grupos.groupby("clave"):
+        if clave in fijos:
+            nombres[clave] = fijos[clave]
+            continue
+        variantes = grupo.groupby("nombre")["volumen"].sum().sort_values(ascending=False, kind="stable").index
+        elegido = next((v for v in variantes if v[:1].isupper()), variantes[0])
+        nombres[clave] = elegido[:1].upper() + elegido[1:]
+    return claves.map(nombres)
+
+
 def pareto_destino_recuperacion(df: pd.DataFrame) -> alt.Chart:
-    """Volumen Nominal recuperado por Destino Recuperación, de mayor a menor."""
+    """Volumen Nominal recuperado por Destino Recuperación, de mayor a menor,
+    con los nombres repetidos de los RUN unificados (ver unificar_destinos)."""
+    datos = df.assign(destino_recuperacion=unificar_destinos(df["destino_recuperacion"], df["volumen_nominal_m3"]))
     agregado = (
-        df.loc[df["destino_recuperacion"].notna()]
+        datos.loc[datos["destino_recuperacion"].notna()]
         .groupby("destino_recuperacion", as_index=False)["volumen_nominal_m3"]
         .sum()
         .sort_values("volumen_nominal_m3", ascending=False)

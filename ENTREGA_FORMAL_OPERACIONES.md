@@ -19,7 +19,7 @@ La entrega comprende las funcionalidades implementadas en la versión de referen
 | Módulo | Funcionalidades disponibles | Utilidad para Operaciones |
 | --- | --- | --- |
 | **Dashboard / Informe Scanner** | Volumen nominal, rendimiento nominal y número de RUNs; evolución de volumen, metros lineales, rendimiento y cortes; distribución por tipo y asignación; escuadrías con mayor volumen; producción y rendimiento por operador; destino de recuperación y RUNs recientes. | Reunir en una misma vista los principales antecedentes de producción y facilitar la identificación de cambios en el comportamiento del proceso. |
-| **Rendimiento Mensual** | Consulta del período seleccionado, rendimiento total y por los tres turnos, participación de Blank y CTK, desglose por asignación y evolución diaria. | Apoyar reuniones de seguimiento y cierres de período con criterios de cálculo consistentes. |
+| **Rendimiento Mensual** | Consulta del período seleccionado, rendimiento total y por los tres turnos, participación de Block y CTK, desglose por asignación y evolución diaria. | Apoyar reuniones de seguimiento y cierres de período con criterios de cálculo consistentes. |
 | **Índice de Rendimiento** | Comparación del rendimiento del período con el promedio histórico disponible para la escuadría seleccionada; visualización diaria, semanal o mensual. | Contar con una referencia histórica para detectar desviaciones y orientar revisiones operacionales. |
 | **Cargar RUN** | Carga de uno o varios archivos `.xlsx`, validaciones, vista previa, clasificación automática, confirmación de carga y recarga explícita de RUNs existentes. | Simplificar la incorporación de información y revisar los datos antes de almacenarlos. |
 | **Tabla Maestra de Asignación** | Consulta y edición de la clasificación de productos, incluyendo escuadría, tipo, asignación y destino de recuperación. | Facilitar la revisión de los criterios utilizados para organizar la producción. |
@@ -87,7 +87,7 @@ La lectura de encabezados comienza en la ubicación prevista de la tabla, termin
 - **Origen de los datos:** el número de RUN, la fecha y el turno se obtienen de la información interna del archivo. El nombre del archivo aporta señales de escuadría y rechazo.
 - **Filas consideradas:** se excluyen los productos con cantidad y/o volumen nominal cero, conforme a las reglas de carga.
 - **Rendimiento nominal:** el cálculo implementado promedia, entre RUNs, la suma de sus porcentajes de volumen nominal incluidos. Cada RUN se considera una unidad independiente; este indicador debe interpretarse según esa metodología.
-- **Blank y CTK:** sus indicadores representan la participación de cada tipo en el volumen nominal total del período.
+- **Block y CTK:** sus indicadores representan la participación de cada tipo en el volumen nominal total del período.
 - **Rendimiento Meta:** corresponde al promedio histórico disponible para los filtros aplicables, incluida la selección de escuadría y la inclusión o exclusión de rechazo. Es una referencia calculada que puede cambiar al incorporarse datos; no es una meta presupuestaria ingresada manualmente.
 - **Comparaciones entre pantallas:** deben utilizarse períodos y criterios de rechazo equivalentes. El Dashboard incluye rechazo por defecto, mientras que Rendimiento Mensual e Índice de Rendimiento lo excluyen por defecto.
 - **Ediciones de la tabla maestra:** son ajustes temporales; la clasificación de un producto se recalcula cuando vuelve a aparecer en una nueva carga.

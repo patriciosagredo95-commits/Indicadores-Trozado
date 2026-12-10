@@ -292,6 +292,29 @@ def test_datos_guardar_conserva_campos_y_oculta_auditoria(datos, monkeypatch):
     limpiar.assert_called_once_with()
 
 
+def test_maestra_muestra_block_y_guarda_el_codigo_blank(datos, monkeypatch):
+    original = master_repo.get_all(None)
+    original["tipo"] = ["BLANK", "CTK"] * (len(original) // 2) + ["BLANK"] * (len(original) % 2)
+    monkeypatch.setattr(master_repo, "get_all", lambda conn: original.copy())
+    upsert = MagicMock()
+    monkeypatch.setattr(master_repo, "upsert", upsert)
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    editor = next(d for d in app.dataframe if d.key == "editor_tabla_maestra")
+    # En pantalla se lee «Block»; el código BLANK no aparece.
+    assert "BLOCK" in set(editor.value["tipo"]) and "BLANK" not in set(editor.value["tipo"])
+    editada = 1 if len(original) > 1 else 0
+    app.session_state["editor_tabla_maestra"] = {
+        "edited_rows": {editada: {"tipo": "block"}}, "added_rows": [], "deleted_rows": []}
+    next(b for b in app.button if b.label == "Guardar cambios").click().run()
+    assert not app.exception
+    guardados = {c.args[1]["nombre"]: c.args[1]["tipo"] for c in upsert.call_args_list}
+    # Al guardar vuelve el código BLANK, también si se escribe «block» a mano.
+    assert set(guardados.values()) <= {"BLANK", "CTK"}
+    assert guardados[original.iloc[editada]["nombre"]] == "BLANK"
+    assert [guardados[n] for n in original["nombre"]][:1] == ["BLANK"]
+
+
 def test_datos_error_al_guardar_es_simple(datos, monkeypatch):
     monkeypatch.setattr(master_repo, "upsert", MagicMock(side_effect=RuntimeError("private connection error")))
     session = db.get_conn().session
@@ -540,12 +563,12 @@ def test_rendimiento_diario_total_blank_ctk_como_las_tarjetas(datos):
     serie = serie_diaria_rendimiento(datos)
     valores = serie.set_index("serie")["valor"]
     r = calcular_rendimiento_mensual(datos)  # Un solo día: el día coincide con el período.
-    assert list(valores.index) == ["Total", "Blank", "CTK"]
+    assert list(valores.index) == ["Total", "Block", "CTK"]
     assert valores["Total"] == pytest.approx(r.total)
-    assert valores["Blank"] == pytest.approx(r.blank)
+    assert valores["Block"] == pytest.approx(r.blank)
     assert valores["CTK"] == pytest.approx(r.ctk) == 0
     color = charts.rendimiento_diario(serie).to_dict()["encoding"]["color"]
-    assert color["scale"]["domain"] == ["Total", "Blank", "CTK"]
+    assert color["scale"]["domain"] == ["Total", "Block", "CTK"]
 
 
 @pytest.fixture
@@ -593,7 +616,7 @@ def test_inicio_cuatro_tarjetas_meta_unica_y_composicion(datos_periodos):
     assert not app.get("segmented_control")
     tarjetas = tarjetas_app(app)
     assert [re.search(r'kpi-label">([^<]+)', t)[1] for t in tarjetas] == [
-        "Rendimiento total", "Volumen", "Rendimiento a Blank", "Rendimiento a CTK"]
+        "Rendimiento total", "Volumen", "Rendimiento a Block", "Rendimiento a CTK"]
     meta = promedio_por_lote(historico)
     r = calcular_rendimiento_mensual(periodo)
     anterior = calcular_rendimiento_mensual(previo)
@@ -804,7 +827,7 @@ def test_toggle_etiqueta_cada_punto_o_barra_con_halo(datos_periodos, monkeypatch
             assert fila[campo] == ui.numero(fila[valor]) + (" %" if porcentaje else "")
             assert re.fullmatch(r"-?\d{1,3}(?:\.\d{3})*(?: %)?", fila[campo])
         if indice == 0:
-            assert {f["serie"] for f in filas} == {"Total", "Blank", "CTK"}
+            assert {f["serie"] for f in filas} == {"Total", "Block", "CTK"}
         if indice == 4:
             assert {f["asignacion"] for f in filas} == set(charts._COLOR_ASIGNACION.domain)
     # Las otras secciones siguen apagadas y la referencia sigue visible.
@@ -922,3 +945,21 @@ def test_datos_detalle_completo_en_espanol_y_encabezado_comun(datos, monkeypatch
     assert not app.expander
     assert any(c.value == "2 archivos con error" for c in app.caption)
     assert any(c.value == "Corrija el archivo en Drive; se reintenta en cada sincronización." for c in app.caption)
+
+
+def test_destino_unifica_nombres_repetidos_de_los_run():
+    from scanner_app.dashboard import charts
+
+    df = pd.DataFrame({
+        "destino_recuperacion": ["Base", "base", "5 115 709 Base", "Base Americana", "Mueble", "mueble",
+                                 "Base medula", "Pata Generica", "  pata   generica ", "otro destino", None],
+        "volumen_nominal_m3": [38.10, 6.45, 11.65, 2.02, 8.65, 1.67, 5.37, 17.03, 1.0, 0.5, 3.0],
+    })
+    spec = charts.pareto_destino_recuperacion(df).to_dict()
+    filas = next(iter(spec["datasets"].values()))
+    agregado = {f["destino_recuperacion"]: f["volumen_nominal_m3"] for f in filas}
+    # Mueble = Mueble + mueble; Base = Base + base + 5 115 709 Base + Base Americana.
+    assert list(agregado) == ["Base", "Pata Generica", "Mueble", "Base medula", "Otro destino"]
+    assert agregado["Base"] == pytest.approx(58.22)
+    assert agregado["Mueble"] == pytest.approx(10.32)
+    assert agregado["Pata Generica"] == pytest.approx(18.03)

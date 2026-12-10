@@ -13,7 +13,8 @@ y AVERAGE sobre pivots):
   (Fecha, Turno, Escuadria) -- dos RUN distintos pueden compartir esa misma
   combinación (ej. dos cargas separadas el mismo día/turno/escuadria), y
   sumar sus % antes de promediar da un "rendimiento" que supera el 100%.
-- Rendimiento a Blank/CTK = % del Volumen Nominal total atribuible a ese Tipo
+- Rendimiento a Block/CTK = % del Volumen Nominal total atribuible a ese Tipo
+  (Block = código interno BLANK, prefijo BL; en pantalla siempre «Block»)
   (fracción simple, no promedio por RUN).
 - Rendimiento por Asignación = igual método que Total/Turno, pero filtrando a
   esa Asignación antes de sumar por RUN.
@@ -69,7 +70,7 @@ def promedio_por_lote(
 
 def porcentaje_del_volumen(df: pd.DataFrame, columna: str, valor: str) -> float:
     """% del Volumen Nominal total de `df` atribuible a `columna == valor`
-    (fracción simple, no promedio por RUN): método de Rendimiento a Blank/CTK."""
+    (fracción simple, no promedio por RUN): método de Rendimiento a Block/CTK."""
     vol_total = float(df["volumen_nominal_m3"].sum()) if not df.empty else 0.0
     if vol_total <= 0:
         return 0.0
@@ -141,7 +142,7 @@ def agrupar_periodo(df: pd.DataFrame, agrupacion: str) -> pd.Series:
 def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
     """Formato largo (fecha, serie, valor) para graficar día a día el
     rendimiento Total (promedio de los RUN presentes ESE día) y el rendimiento
-    a Blank y a CTK (% del volumen nominal de ese día), con los mismos métodos
+    a Block y a CTK (% del volumen nominal de ese día), con los mismos métodos
     que las tarjetas de Rendimiento Mensual."""
     if df.empty:
         return pd.DataFrame(columns=["fecha", "serie", "valor"])
@@ -150,7 +151,7 @@ def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
     for fecha, grupo in df.groupby("fecha"):
         filas.append({"fecha": fecha, "serie": "Total", "valor": promedio_por_lote(grupo)})
         if grupo["volumen_nominal_m3"].sum() > 0:
-            for tipo, etiqueta in (("BLANK", "Blank"), ("CTK", "CTK")):
+            for tipo, etiqueta in (("BLANK", "Block"), ("CTK", "CTK")):
                 filas.append({"fecha": fecha, "serie": etiqueta,
                               "valor": porcentaje_del_volumen(grupo, "tipo", tipo)})
     return pd.DataFrame(filas)

@@ -10,6 +10,12 @@ from scanner_app.repository import drive_repo, master_repo, runs_repo
 from scanner_app.sync_ui import configuracion_drive, describir_problema, ejecutar_sync
 
 
+# El tipo de prefijo BL se llama «Block» en pantalla, pero en la base sigue el
+# código BLANK, que usan la clasificación automática y los cálculos.
+_TIPO_EN_PANTALLA = {"BLANK": "BLOCK"}
+_TIPO_EN_BASE = {"BLOCK": "BLANK"}
+
+
 def _fila_a_registro(fila: pd.Series) -> dict:
     registro = {}
     for campo, valor in fila.to_dict().items():
@@ -19,6 +25,8 @@ def _fila_a_registro(fila: pd.Series) -> dict:
             valor = None
         elif hasattr(valor, "item"):
             valor = valor.item()
+        if campo == "tipo" and isinstance(valor, str):
+            valor = _TIPO_EN_BASE.get(valor.strip().upper(), valor)
         registro[campo] = valor
     return registro
 
@@ -47,6 +55,8 @@ def mostrar_maestra(df):
     # Solo se retiran las fechas de auditoría, que upsert no recibe. Todos los
     # campos del producto viajan al editor y vuelven por nombre al guardar.
     editable = df.drop(columns=["creado_en", "actualizado_en"], errors="ignore")
+    if "tipo" in editable:
+        editable["tipo"] = editable["tipo"].replace(_TIPO_EN_PANTALLA)
     editado = st.data_editor(
         editable, key="editor_tabla_maestra", hide_index=True, num_rows="fixed",
         disabled=["nombre"], width="stretch", column_config=columnas(), placeholder="—",

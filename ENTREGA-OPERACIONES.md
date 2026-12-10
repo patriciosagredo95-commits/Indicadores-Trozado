@@ -23,7 +23,7 @@ La aplicación se compone de seis módulos accesibles desde el menú lateral:
 | Módulo | Función |
 |---|---|
 | **Dashboard** | Vista principal de producción y rendimiento, con filtros por período, escuadría y turno. |
-| **Rendimiento Mensual** | Rendimiento por turno, por tipo (Blank / CTK) y por asignación, con la metodología del reporte histórico. |
+| **Rendimiento Mensual** | Rendimiento por turno, por tipo (Block / CTK) y por asignación, con la metodología del reporte histórico. |
 | **Índice de Rendimiento** | Comparación Rendimiento Real vs. Meta histórica por escuadría. |
 | **Cargar RUN** | Carga de uno o varios archivos del scanner desde el navegador, con vista previa y validación. |
 | **Tabla Maestra** | Catálogo de productos con su clasificación (escuadría, tipo, asignación, destino de recuperación). |
@@ -37,7 +37,7 @@ Detrás de la aplicación hay una base de datos PostgreSQL única y centralizada
 
 ### 3.1 Elimina la clasificación manual de productos
 
-Anteriormente, cada nombre de producto nuevo obligaba a completar un formulario a mano para definir su escuadría, tipo y asignación. Hoy **toda la clasificación se calcula automáticamente** a partir del contenido del propio archivo del scanner: escuadría, tipo (BLANK / CTK / RECUP), asignación (Producto Principal, Co-Producto Principal, Co-Producto Secundario, Recuperación) y destino de recuperación.
+Anteriormente, cada nombre de producto nuevo obligaba a completar un formulario a mano para definir su escuadría, tipo y asignación. Hoy **toda la clasificación se calcula automáticamente** a partir del contenido del propio archivo del scanner: escuadría, tipo (BLOCK / CTK / RECUP), asignación (Producto Principal, Co-Producto Principal, Co-Producto Secundario, Recuperación) y destino de recuperación.
 
 El operador sube el archivo y confirma. No hay nada que completar a mano.
 
