@@ -1,8 +1,10 @@
+import pandas as pd
 import streamlit as st
 
 from scanner_app.dashboard import charts
 from scanner_app.dashboard.filtros import filtros_produccion, nota_seleccion, selector_agrupacion
-from scanner_app.dashboard.ui import delta, encabezado, numero, periodo_anterior, tarjetas, grafico, seccion, tabla, estado_referencia
+from scanner_app.dashboard.ui import (delta, encabezado, numero, periodo_anterior, tarjetas, grafico, seccion,
+                                      tabla_en_columnas, estado_referencia)
 from scanner_app.dashboard.rendimiento import (
     indice_rendimiento_por_escuadria,
     promedio_por_lote,
@@ -65,6 +67,8 @@ grafico("Rendimiento real y meta en el tiempo", "Verde: cumple. Rojo suave: bajo
         charts.rendimiento_real_vs_meta(serie_real, rendimiento_meta, agrupacion))
 with seccion("Índice de rendimiento por escuadría", "Promedio por RUN de cada escuadría en el período y turno seleccionados."):
     df_todas_escuadrias = cargar_datos(fecha_desde, fecha_hasta, None, incluir_rechazo, turno_param)
-    tabla_escuadrias = indice_rendimiento_por_escuadria(df_todas_escuadrias).rename(
-        columns={"escuadria": "Escuadría", "indice_rendimiento": "Índice de rendimiento (%)"})
-    tabla(tabla_escuadrias)
+    indice = indice_rendimiento_por_escuadria(df_todas_escuadrias)
+    tabla_en_columnas(pd.DataFrame({
+        "Escuadría": indice["escuadria"],
+        "Índice de rendimiento": indice["indice_rendimiento"].map(lambda v: f"{numero(v, 1)} %"),
+    }))

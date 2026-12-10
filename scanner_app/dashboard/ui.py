@@ -139,14 +139,15 @@ def seccion(titulo, descripcion=""):
         yield
 
 
-def tabla(datos):
+def tabla(datos, *, ajustar_texto=False):
     """Tabla de consulta con números chilenos, sin alterar el DataFrame original."""
     datos = datos.copy()
     etiquetas = {"valor": "Rendimiento (%)", "periodo": "Período", "fecha": "Fecha",
                  "volumen_nominal_m3": "Volumen nominal (m³)", "largo_m": "Largo (m)",
                  "total_cortes": "Cortes", "serie": "Serie", "asignacion": "Asignación",
                  "escuadria": "Escuadría", "operador": "Operador", "tipo": "Tipo",
-                 "destino_recuperacion": "Destino de recuperación", "rendimiento_pct": "Rendimiento (%)"}
+                 "destino_recuperacion": "Destino de recuperación", "rendimiento_pct": "Rendimiento (%)",
+                 "referencia": "Referencia", "estado": "Estado", "indice_rendimiento": "Índice de rendimiento (%)"}
     for campo in datos:
         if campo in {"fecha", "periodo"}:
             datos[campo] = pd.to_datetime(datos[campo], errors="coerce").dt.strftime("%d-%m-%Y").fillna("—")
@@ -161,8 +162,20 @@ def tabla(datos):
                 v.strftime("%d-%m-%Y %H:%M" if isinstance(v, datetime) else "%d-%m-%Y")
                 if isinstance(v, (date, datetime)) else v)
     datos = datos.rename(columns=etiquetas)
-    st.html('<div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de datos">' +
+    clase = "table-wrap table-wrap-texto" if ajustar_texto else "table-wrap"
+    st.html(f'<div class="{clase}" tabindex="0" role="region" aria-label="Tabla de datos">' +
             datos.to_html(index=False, escape=True, na_rep="—", border=0) + '</div>')
+
+
+def tabla_en_columnas(datos, columnas=3):
+    """Lista corta ya formateada, repartida en columnas que se leen de arriba
+    abajo y luego hacia la derecha, en vez de estirar dos columnas a todo el ancho."""
+    columnas = max(1, min(columnas, len(datos)))
+    por_columna = -(-len(datos) // columnas) or 1
+    bloques = [datos.iloc[i:i + por_columna] for i in range(0, max(len(datos), 1), por_columna)]
+    st.html('<div class="table-grid" tabindex="0" role="region" aria-label="Tabla de datos">' + "".join(
+        '<div class="table-wrap">' + bloque.to_html(index=False, escape=True, na_rep="—", border=0) + "</div>"
+        for bloque in bloques) + "</div>")
 
 
 def grafico(titulo, descripcion, chart):
@@ -207,7 +220,7 @@ def foco_revision(df, desde, hasta):
                         f'<p>{escape(" · ".join(avisos))}.</p></aside>')
             with accion:
                 if st.button("Revisar cargas", type="primary", width="stretch"):
-                    st.switch_page("app_pages/cargas.py")
+                    st.switch_page("app_pages/datos.py")
 
 
 def columnas(*, archivos=False):

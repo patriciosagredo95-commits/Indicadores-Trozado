@@ -83,8 +83,9 @@ def indicador(etiqueta, campo):
 
 tarjetas([indicador(etiqueta, campo) for etiqueta, campo in [
     ("Rendimiento total", "total"), ("Rendimiento a Blank", "blank"), ("Rendimiento a CTK", "ctk")]])
-serie =serie_diaria_rendimiento(df)
-grafico("Rendimiento diario", "Promedio por RUN de cada día y turno (%). Referencia: rendimiento total del período.",
+serie = serie_diaria_rendimiento(df)
+grafico("Rendimiento diario", "Rendimiento total (promedio por RUN) y rendimiento a Blank y a CTK "
+        "(% del volumen nominal) de cada día. Referencia: rendimiento total del período.",
         charts.rendimiento_diario(serie, r.total if tiene_valores(df, "total") else None))
 tarjetas([indicador(etiqueta, campo) for etiqueta, campo in [
     ("Producto principal", "producto_principal"), ("Co-producto principal", "co_producto_principal"),

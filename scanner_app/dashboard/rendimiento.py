@@ -19,6 +19,7 @@ y AVERAGE sobre pivots):
   esa Asignación antes de sumar por RUN.
 """
 
+import re
 from dataclasses import dataclass
 
 import pandas as pd
@@ -66,16 +67,21 @@ def promedio_por_lote(
     return float(suma_por_lote.mean() * 100) if len(suma_por_lote) else 0.0
 
 
+def porcentaje_del_volumen(df: pd.DataFrame, columna: str, valor: str) -> float:
+    """% del Volumen Nominal total de `df` atribuible a `columna == valor`
+    (fracción simple, no promedio por RUN): método de Rendimiento a Blank/CTK."""
+    vol_total = float(df["volumen_nominal_m3"].sum()) if not df.empty else 0.0
+    if vol_total <= 0:
+        return 0.0
+    return float(df.loc[df[columna] == valor, "volumen_nominal_m3"].sum() / vol_total * 100)
+
+
 def calcular_rendimiento_mensual(df: pd.DataFrame) -> RendimientoMensual:
     if df.empty:
         return RendimientoMensual(*([0.0] * 11))
 
-    vol_total = float(df["volumen_nominal_m3"].sum())
-
     def pct_del_volumen(columna: str, valor: str) -> float:
-        if vol_total <= 0:
-            return 0.0
-        return float(df.loc[df[columna] == valor, "volumen_nominal_m3"].sum() / vol_total * 100)
+        return porcentaje_del_volumen(df, columna, valor)
 
     return RendimientoMensual(
         total=promedio_por_lote(df),
@@ -91,9 +97,25 @@ def calcular_rendimiento_mensual(df: pd.DataFrame) -> RendimientoMensual:
     )
 
 
+_ESCUADRIA = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*x\s*(\d+(?:[.,]\d+)?)\s*$", re.IGNORECASE)
+_ESPESOR_DELGADO_MAX_MM = 25
+
+
+def orden_escuadria(escuadria) -> tuple:
+    """Orden del reporte de referencia: primero las escuadrías delgadas
+    (≤ 25 mm de espesor) y luego las gruesas; dentro de cada grupo, espesor y
+    ancho de mayor a menor (20,5x143 … 20,5x52, 17x68, 48x84 … 32x84, 32x64).
+    Las que no siguen el formato «espesor x ancho» quedan al final."""
+    coincidencia = _ESCUADRIA.match(str(escuadria))
+    if not coincidencia:
+        return (2, 0.0, 0.0, str(escuadria))
+    espesor, ancho = (float(v.replace(",", ".")) for v in coincidencia.groups())
+    return (int(espesor > _ESPESOR_DELGADO_MAX_MM), -espesor, -ancho, "")
+
+
 def indice_rendimiento_por_escuadria(df: pd.DataFrame) -> pd.DataFrame:
     """Índice de Rendimiento (promedio_por_lote) de cada escuadria presente en
-    `df`, una fila por escuadria, ordenado de mayor a menor índice."""
+    `df`, una fila por escuadria, en el orden del reporte (orden_escuadria)."""
     if df.empty:
         return pd.DataFrame(columns=["escuadria", "indice_rendimiento"])
 
@@ -101,7 +123,8 @@ def indice_rendimiento_por_escuadria(df: pd.DataFrame) -> pd.DataFrame:
         {"escuadria": escuadria, "indice_rendimiento": promedio_por_lote(grupo)}
         for escuadria, grupo in df.groupby("escuadria")
     ]
-    return pd.DataFrame(filas).sort_values("indice_rendimiento", ascending=False).reset_index(drop=True)
+    filas.sort(key=lambda fila: orden_escuadria(fila["escuadria"]))
+    return pd.DataFrame(filas)
 
 
 def agrupar_periodo(df: pd.DataFrame, agrupacion: str) -> pd.Series:
@@ -132,26 +155,27 @@ def serie_periodo_rendimiento(df: pd.DataFrame, agrupacion: str = "Día") -> pd.
 
 
 def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
-    """Formato largo (fecha, serie, valor) para graficar Total/Turno 1/Turno 2/
-    Turno 3 día a día -- cada punto promedia los RUN presentes ESE día
-    (o, para las series de turno, los RUN de ese turno ese día)."""
+    """Formato largo (fecha, serie, valor) para graficar día a día el
+    rendimiento Total (promedio de los RUN presentes ESE día) y el rendimiento
+    a Blank y a CTK (% del volumen nominal de ese día), con los mismos métodos
+    que las tarjetas de Rendimiento Mensual."""
     if df.empty:
         return pd.DataFrame(columns=["fecha", "serie", "valor"])
 
     filas = []
     for fecha, grupo in df.groupby("fecha"):
         filas.append({"fecha": fecha, "serie": "Total", "valor": promedio_por_lote(grupo)})
-        for turno, etiqueta in ((1, "Turno 1"), (2, "Turno 2"), (3, "Turno 3")):
-            sub = grupo[grupo["turno"] == turno]
-            if not sub.empty:
-                filas.append({"fecha": fecha, "serie": etiqueta, "valor": promedio_por_lote(sub)})
+        if grupo["volumen_nominal_m3"].sum() > 0:
+            for tipo, etiqueta in (("BLANK", "Blank"), ("CTK", "CTK")):
+                filas.append({"fecha": fecha, "serie": etiqueta,
+                              "valor": porcentaje_del_volumen(grupo, "tipo", tipo)})
     return pd.DataFrame(filas)
 
 
 def serie_diaria_por_asignacion(df: pd.DataFrame) -> pd.DataFrame:
     """Formato largo (fecha, asignacion, valor) -- mismo método que
     serie_diaria_rendimiento (promedio por RUN) pero desglosado por categoría
-    de Asignación en vez de por turno."""
+    de Asignación."""
     if df.empty:
         return pd.DataFrame(columns=["fecha", "asignacion", "valor"])
 

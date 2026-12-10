@@ -12,8 +12,7 @@ paginas = {"Indicadores": [
     st.Page("app_pages/rendimiento_mensual.py", title="Rendimiento Mensual"),
     st.Page("app_pages/indice_rendimiento.py", title="Índice de Rendimiento"),
 ], "Datos": [
-    st.Page("app_pages/tabla_maestra.py", title="Tabla Maestra"),
-    st.Page("app_pages/cargas.py", title="Integridad de datos y carga"),
+    st.Page("app_pages/datos.py", title="Datos y cargas"),
 ]}
 
 navegacion = st.navigation(paginas, position="hidden")

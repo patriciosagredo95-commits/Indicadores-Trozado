@@ -1,12 +1,44 @@
 """Adaptador Streamlit; el motor de sincronización también funciona desde CLI."""
 
+import ast
 from datetime import datetime, timedelta, timezone
+import re
 
 import streamlit as st
 
 from scanner_app.db import get_conn
 from scanner_app.drive_sync import DEFAULT_FOLDER_ID, FuenteCarpetaLocal, FuenteDriveAPI, sincronizar
 from scanner_app.repository import drive_repo
+
+
+def describir_problema(detalle: str | None) -> str:
+    """Presenta los detalles persistidos sin exponer errores de bibliotecas en inglés."""
+    if not detalle or not detalle.strip():
+        return "Sin detalle registrado."
+    detalle = detalle.strip()
+    clase, separador, mensaje = detalle.partition(":")
+    if not separador or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", clase):
+        return detalle
+    clase = clase.rsplit(".", 1)[-1]
+    if clase == "ValueError":
+        mensaje = mensaje.strip()
+        # El parser lista también todas las columnas encontradas; basta con las que faltan.
+        faltan = re.match(r"La tabla '([^']+)' no tiene todas las columnas necesarias\.\s*Faltan: (\[.*?\])\.", mensaje)
+        if faltan:
+            try:
+                nombres = ", ".join(map(str, ast.literal_eval(faltan.group(2))))
+            except (ValueError, SyntaxError):
+                nombres = faltan.group(2).strip("[]")
+            return f"Faltan columnas en la tabla '{faltan.group(1)}': {nombres}."
+        # El motor conserva este nombre anterior en un aviso de reemplazo.
+        return mensaje.replace("página Cargas", "página Datos y cargas") or "Sin detalle registrado."
+    if clase in {"BadZipFile", "InvalidFileException"}:
+        return "El archivo está dañado o no es un Excel válido (.xlsx)."
+    if clase == "PermissionError":
+        return "No se pudo abrir el archivo: está en uso o sin permisos."
+    if clase == "FileNotFoundError":
+        return "El archivo ya no está en la carpeta."
+    return "No se pudo leer el archivo."
 
 
 def configuracion_drive():
@@ -58,10 +90,10 @@ def ejecutar_sync(*, automatico=False, reemplazo=None):
             elif not automatico:
                 st.info("Revisión terminada. No se cargaron archivos nuevos.")
             if resultado.estados["conflicto"] or resultado.estados["error"]:
-                st.warning("Hay archivos que requieren revisión. Consulte los detalles en Cargas.")
+                st.warning("Hay archivos que requieren revisión. Consulte los detalles en Datos y cargas.")
         return resultado
     except ValueError as exc:
-        st.warning(str(exc))
+        st.warning(describir_problema(f"ValueError: {exc}"))
     except Exception:
         st.warning("No se pudo sincronizar con Drive. Revise la conexión y el acceso a la fuente de archivos en el PC de planta. Puede seguir consultando los datos cargados.")
     finally:

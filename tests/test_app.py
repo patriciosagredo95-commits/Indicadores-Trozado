@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -24,6 +25,7 @@ def html_app(app):
 @pytest.fixture(autouse=True)
 def sin_servicios_reales(monkeypatch):
     # Cualquier acceso accidental a la conexión real hace fallar la prueba.
+    monkeypatch.setattr(st, "secrets", {})
     monkeypatch.setattr(st, "connection", MagicMock(side_effect=AssertionError("Conexión real prohibida en pruebas")))
     session = MagicMock()
     session.__enter__.return_value = session
@@ -65,7 +67,7 @@ def datos(monkeypatch):
     return df
 
 
-@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra", "cargas"])
+@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "datos"])
 def test_paginas_con_datos(pagina, datos):
     app = AppTest.from_file(str(ROOT / "app_pages" / f"{pagina}.py"), default_timeout=20).run(timeout=20)
     assert not app.exception, [e.message for e in app.exception]
@@ -80,7 +82,7 @@ def test_paginas_con_datos(pagina, datos):
         assert not any(c.value.startswith("Período:") for c in app.caption)
 
 
-@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra"])
+@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "datos"])
 def test_paginas_y_graficos_con_calidad_none(pagina, datos, monkeypatch):
     datos["calidad"] = None
     maestra = master_repo.get_all(None)
@@ -88,11 +90,11 @@ def test_paginas_y_graficos_con_calidad_none(pagina, datos, monkeypatch):
     monkeypatch.setattr(master_repo, "get_all", lambda *args: maestra.copy())
     app = AppTest.from_file(str(ROOT / "app_pages" / f"{pagina}.py"), default_timeout=20).run(timeout=20)
     assert not app.exception, [e.message for e in app.exception]
-    if pagina != "tabla_maestra":
+    if pagina != "datos":
         assert 'class="kpis"' in html_app(app)
 
 
-@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra", "cargas"])
+@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "datos"])
 def test_paginas_vacias(pagina, monkeypatch):
     monkeypatch.setattr(facts_repo, "load_production", lambda *a, **kw: pd.DataFrame())
     monkeypatch.setattr(runs_repo, "list_runs", lambda *a, **kw: pd.DataFrame())
@@ -108,37 +110,45 @@ def test_navegacion_y_frescura(datos, monkeypatch):
     assert not app.exception, [e.message for e in app.exception]
     assert "RUN hasta 01-01-2020" in html_app(app)
     assert "Indicadores de Trozado" in html_app(app)
-    assert len(app.get("page_link")) == 5
+    assert [enlace.proto.label for enlace in app.get("page_link")] == [
+        "Inicio", "Rendimiento Mensual", "Índice de Rendimiento", "Datos y cargas"]
     assert all(not enlace.proto.icon for enlace in app.get("page_link"))
-    for pagina in ["rendimiento_mensual", "indice_rendimiento", "tabla_maestra", "cargas"]:
+    for pagina in ["rendimiento_mensual", "indice_rendimiento", "datos"]:
         app.switch_page(f"app_pages/{pagina}.py").run(timeout=20)
         assert not app.exception, [e.message for e in app.exception]
 
 
-def test_cargas_sin_credenciales(datos):
-    app = AppTest.from_file(str(ROOT / "app_pages/cargas.py"), default_timeout=20).run(timeout=20)
-    assert any("cada 15 minutos" in m.value for m in app.caption)
-    assert not any("cada 15 minutos" in m.value for m in app.info)
+def test_datos_sin_credenciales(datos):
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
     assert not any(b.label == "Sincronizar ahora" for b in app.button)
-    assert any("PC de planta esté encendido" in w.value for w in app.warning)
+    assert 'class="badge warn"' in html_app(app)
+    assert "Aún no se ha realizado una sincronización; verifique que el PC de planta esté encendido." in html_app(app)
 
 
+@pytest.mark.parametrize("configurada", [False, True])
 @pytest.mark.parametrize("horas,advertir", [(1, False), (3, True)])
-def test_cargas_remota_muestra_estado_conflictos_e_historial(datos, monkeypatch, horas, advertir):
+def test_datos_muestra_estado_conflictos_e_historial(datos, monkeypatch, horas, advertir, configurada):
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: object() if configurada else None)
     final = datetime.now(timezone.utc) - timedelta(hours=horas)
     monkeypatch.setattr(drive_repo, "estado", lambda conn: dict(iniciado_en=final, finalizado_en=final, detalle=None, cargados=3))
     monkeypatch.setattr(drive_repo, "archivos", lambda conn: [dict(
         drive_file_id="local:RUN_401.xlsx", nombre="RUN_401.xlsx", ruta_carpeta="Trozado",
         estado="conflicto", run_numero=401, detalle="Revisar versión", procesado_en=final)])
-    app = AppTest.from_file(str(ROOT / "app_pages/cargas.py"), default_timeout=20).run(timeout=20)
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
     assert not app.exception
-    assert any("Última sincronización finalizada" in c.value for c in app.caption)
-    assert any("Para reemplazar, use la app en el PC de planta" in c.value for c in app.caption)
-    assert not any("Sincronizar" in b.label or "Reemplazar" in b.label for b in app.button)
-    assert any("más de 2 horas" in w.value for w in app.warning) is advertir
-    assert 'class="kpi-value">3<' in html_app(app)
-    assert 'class="kpi-value">1<' in html_app(app)
-    assert app.dataframe
+    html = html_app(app)
+    assert ("más de 2 horas" in html) is advertir
+    assert any(b.label == "Sincronizar ahora" for b in app.button) is configurada
+    assert any(b.label == "Reemplazar con la versión de Drive" for b in app.button) is configurada
+    assert any("Los conflictos se resuelven desde la app en el PC de planta." in c.value for c in app.caption) is not configurada
+    if not advertir:
+        fecha = final.astimezone(ZoneInfo("America/Santiago")).strftime("%d-%m-%Y %H:%M")
+        assert f"Carga al día · última sincronización {fecha} (hora de Chile)" in html
+    assert "Revisar versión" in html
+    assert "Archivos que requieren revisión" in html
+    assert any(c.value == "1 conflicto" for c in app.caption)
+    assert app.dataframe[-1].value.iloc[0]["run_numero"] == 401
 
 
 def test_conflicto_con_dialogo(datos, monkeypatch):
@@ -149,7 +159,7 @@ def test_conflicto_con_dialogo(datos, monkeypatch):
     monkeypatch.setattr(drive_repo, "archivos", lambda conn: [fila])
     ejecutar = MagicMock(return_value=drive_sync.ResultadoSync())
     monkeypatch.setattr(sync_ui, "ejecutar_sync", ejecutar)
-    app = AppTest.from_file(str(ROOT / "app_pages/cargas.py"), default_timeout=20).run(timeout=20)
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
     assert not app.exception
     next(b for b in app.button if b.label == "Reemplazar con la versión de Drive").click().run()
     assert not app.exception, [e.message for e in app.exception]
@@ -157,6 +167,128 @@ def test_conflicto_con_dialogo(datos, monkeypatch):
     next(b for b in app.button if b.label == "Confirmar reemplazo").click().run()
     assert not app.exception
     ejecutar.assert_called_once_with(reemplazo=fila)
+
+
+def test_conflicto_cancelar_y_sincronizar_ahora(datos, monkeypatch):
+    monkeypatch.setattr(sync_ui, "configuracion_drive", lambda: object())
+    fila = dict(drive_file_id="id", nombre="RUN_401.xlsx", ruta_carpeta="Trozado",
+                estado="conflicto", run_numero=401, detalle="Revisar versión")
+    monkeypatch.setattr(drive_repo, "archivos", lambda conn: [fila])
+    ejecutar = MagicMock()
+    monkeypatch.setattr(sync_ui, "ejecutar_sync", ejecutar)
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    app.button(key="reemplazar_id").click().run()
+    next(b for b in app.button if b.label == "Cancelar").click().run()
+    assert not app.exception
+    ejecutar.assert_not_called()
+    assert not any(b.label == "Confirmar reemplazo" for b in app.button)
+    next(b for b in app.button if b.label == "Sincronizar ahora").click().run()
+    assert not app.exception
+    ejecutar.assert_called_once_with()
+
+
+@pytest.mark.parametrize("finalizada", [False, True])
+def test_datos_revision_en_curso_y_detalle(datos, monkeypatch, finalizada):
+    ahora = datetime.now(timezone.utc)
+    monkeypatch.setattr(drive_repo, "estado", lambda conn: dict(
+        iniciado_en=ahora, finalizado_en=ahora - timedelta(hours=1) if finalizada else None,
+        detalle="No se pudo completar la sincronización.", cargados=0))
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    assert any(i.value == "Hay una revisión en curso o interrumpida." for i in app.info)
+    assert any(w.value == "No se pudo completar la sincronización." for w in app.warning)
+
+
+def test_datos_simplificados_sin_tarjetas_ni_registro_completo(datos):
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    assert [t.label for t in app.tabs] == ["Tabla maestra", "Historial de RUN"]
+    html = html_app(app)
+    assert 'class="kpis"' not in html and 'class="kpi ' not in html
+    assert "Archivos nuevos · última revisión" not in html
+    assert "Conflictos pendientes" not in html and "Archivos con error" not in html
+    assert "Archivos de Drive" not in html
+    assert "Archivos que requieren revisión" not in html
+    assert "Sin archivos pendientes de revisión" in html
+    assert not app.expander and not app.date_input and not app.checkbox
+    assert [i.label for i in app.text_input] == ["Buscar producto", "Buscar RUN"]
+    assert [s.label for s in app.selectbox] == ["Escuadría"]
+    assert not any(b.label == "Restablecer" for b in app.button)
+    assert not (ROOT / "app_pages/tabla_maestra.py").exists()
+    assert not (ROOT / "app_pages/cargas.py").exists()
+
+
+def test_datos_busquedas_y_columnas_del_historial(datos, monkeypatch):
+    listado = MagicMock(return_value=runs_repo.list_runs(None))
+    monkeypatch.setattr(runs_repo, "list_runs", listado)
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    assert listado.call_args.kwargs == {"limite": 500}
+    assert list(app.dataframe[-1].value) == [
+        "run_numero", "nombre_archivo", "fecha", "turno", "volumen_nominal_total_m3", "creado_en"]
+    for busqueda in ("401", "run_401", ".xlsx", "sin coincidencias"):
+        app.text_input(key="datos_buscar_run").set_value(busqueda).run()
+        assert not app.exception
+        if busqueda == "sin coincidencias":
+            assert any("No hay RUN para mostrar" in i.value for i in app.info)
+        else:
+            assert len(app.dataframe[-1].value) == 1
+    app.text_input(key="maestra_buscar").set_value("inexistente").run()
+    assert any(c.value == "0 productos" for c in app.caption)
+    app.text_input(key="maestra_buscar").set_value("bl_21").run()
+    assert any(c.value == "1 productos" for c in app.caption)
+
+
+def test_datos_guardar_conserva_campos_y_oculta_auditoria(datos, monkeypatch):
+    original = master_repo.get_all(None)
+    original["calidad"] = None
+    original["destino_recuperacion"] = None
+    original["creado_en"] = datetime.now(timezone.utc)
+    original["actualizado_en"] = datetime.now(timezone.utc)
+    monkeypatch.setattr(master_repo, "get_all", lambda conn: original.copy())
+    upsert = MagicMock()
+    monkeypatch.setattr(master_repo, "upsert", upsert)
+    session = db.get_conn().session
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    editor = next(d for d in app.dataframe if d.key == "editor_tabla_maestra")
+    assert "creado_en" not in editor.value and "actualizado_en" not in editor.value
+    assert set(editor.value) == set(original) - {"creado_en", "actualizado_en"}
+    import json
+    assert json.loads(editor.proto.columns)["nombre"]["disabled"] is True
+    app.session_state["editor_tabla_maestra"] = {
+        "edited_rows": {0: {"tipo": "CTK", "espesor_mm": 22.0}}, "added_rows": [], "deleted_rows": []}
+    limpiar = MagicMock(wraps=st.cache_data.clear)
+    monkeypatch.setattr(st.cache_data, "clear", limpiar)
+    next(b for b in app.button if b.label == "Guardar cambios").click().run()
+    assert not app.exception
+    registro = upsert.call_args.args[1]
+    assert set(registro) == set(original) - {"creado_en", "actualizado_en"}
+    assert registro["nombre"] == original.iloc[0]["nombre"]
+    assert registro["tipo"] == "CTK" and registro["espesor_mm"] == 22.0
+    assert registro["calidad"] is None and registro["destino_recuperacion"] is None
+    assert registro["fecha_referencia"] == date.today()
+    session.commit.assert_called_once_with()
+    limpiar.assert_called_once_with()
+
+
+def test_datos_error_al_guardar_es_simple(datos, monkeypatch):
+    monkeypatch.setattr(master_repo, "upsert", MagicMock(side_effect=RuntimeError("private connection error")))
+    session = db.get_conn().session
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
+    next(b for b in app.button if b.label == "Guardar cambios").click().run()
+    assert not app.exception
+    assert any(e.value == "No se pudieron guardar los cambios. Revise la conexión y vuelva a intentarlo." for e in app.error)
+    session.commit.assert_not_called()
+
+
+def test_revisar_cargas_abre_datos(datos, monkeypatch):
+    monkeypatch.setattr(drive_repo, "archivos", lambda conn: [dict(
+        estado="error", nombre="RUN_401.xlsx", ruta_carpeta="Trozado", detalle=None)])
+    app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run(timeout=20)
+    next(b for b in app.button if b.label == "Revisar cargas").click().run()
+    assert not app.exception
+    assert "<h2>Datos y cargas</h2>" in html_app(app)
 
 
 def test_inicio_con_drive_simulado(datos, monkeypatch):
@@ -181,7 +313,7 @@ def test_fechas_invalidas(datos):
     assert any("Desde" in w.value for w in app.warning)
 
 
-@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "tabla_maestra", "cargas"])
+@pytest.mark.parametrize("pagina", ["dashboard", "rendimiento_mensual", "indice_rendimiento", "datos"])
 def test_error_de_base_muestra_mensaje_simple(pagina, datos, monkeypatch):
     falla = MagicMock(side_effect=RuntimeError("detalle privado de conexión"))
     monkeypatch.setattr(master_repo, "get_escuadrias_distintas", falla)
@@ -382,6 +514,40 @@ def test_lineas_porcentaje_con_dominio_ajustado_y_referencia():
         assert any(d.get("referencia") == "Referencia 86,7 %" for filas in spec["datasets"].values() for d in filas)
 
 
+def test_rendimiento_diario_total_blank_ctk_como_las_tarjetas(datos):
+    from scanner_app.dashboard import charts
+    from scanner_app.dashboard.rendimiento import calcular_rendimiento_mensual, serie_diaria_rendimiento
+
+    serie = serie_diaria_rendimiento(datos)
+    valores = serie.set_index("serie")["valor"]
+    r = calcular_rendimiento_mensual(datos)  # Un solo día: el día coincide con el período.
+    assert list(valores.index) == ["Total", "Blank", "CTK"]
+    assert valores["Total"] == pytest.approx(r.total)
+    assert valores["Blank"] == pytest.approx(r.blank)
+    assert valores["CTK"] == pytest.approx(r.ctk) == 0
+    color = charts.rendimiento_diario(serie).to_dict()["encoding"]["color"]
+    assert color["scale"]["domain"] == ["Total", "Blank", "CTK"]
+
+
+def test_orden_escuadrias_como_el_reporte_de_referencia():
+    from scanner_app.dashboard.rendimiento import orden_escuadria
+
+    reporte = ["20,5x143", "20,5x119", "20,5x115", "20,5x110", "20,5x100", "20,5x93", "20,5x87", "20,5x84",
+               "20,5x75", "20,5x68", "20,5x52", "17x68", "48x84", "48x75", "48x71", "48x68", "42x84",
+               "38,1x143", "32x84", "32x64", "sin formato"]
+    assert sorted(reversed(reporte), key=orden_escuadria) == reporte
+
+
+def test_tabla_en_columnas_se_lee_de_arriba_abajo(monkeypatch):
+    import re
+
+    capturas = []
+    monkeypatch.setattr(st, "html", capturas.append)
+    ui.tabla_en_columnas(pd.DataFrame({"Escuadría": [f"E{i}" for i in range(7)], "Índice": ["1,0 %"] * 7}))
+    bloques = re.findall(r'<div class="table-wrap">(.*?)</div>', capturas[0], re.S)
+    assert [re.findall(r"<td>(E\d)</td>", b) for b in bloques] == [["E0", "E1", "E2"], ["E3", "E4", "E5"], ["E6"]]
+
+
 @pytest.mark.parametrize("cantidad", [10, 30])
 def test_barras_del_indice_bandas_etiquetas_y_referencia(cantidad):
     from scanner_app.dashboard import charts
@@ -432,16 +598,26 @@ def test_tablas_nulos_porcentajes_y_configuracion_numerica(monkeypatch):
     assert ui.columnas(archivos=True)["nombre"]["label"] == "Archivo"
 
 
-def test_cargas_detalle_completo_y_encabezado_comun(datos, monkeypatch):
-    detalle = "Error en <ruta> & archivo: " + "detalle completo " * 100
+def test_datos_detalle_completo_en_espanol_y_encabezado_comun(datos, monkeypatch):
+    detalle = "Error en <ruta> & archivo: " + "detalle completo " * 100 + "Fin del detalle."
     monkeypatch.setattr(drive_repo, "archivos", lambda conn: [dict(
-        nombre="RUN_401.xlsx", estado="error", ruta_carpeta="Trozado", detalle=detalle,
-        run_numero=401, procesado_en=datetime.now(timezone.utc))])
-    app = AppTest.from_file(str(ROOT / "app_pages/cargas.py"), default_timeout=20).run(timeout=20)
+        nombre="RUN_401.xlsx", estado="error", ruta_carpeta="Trozado", detalle=f"ValueError: {detalle}",
+        run_numero=401, procesado_en=datetime.now(timezone.utc)), dict(
+        nombre="RUN_402.xlsx", estado="error", ruta_carpeta="Trozado",
+        detalle="BadZipFile: File is not a zip file"), dict(
+        nombre="RUN_403.xlsx", estado="ya_cargado", ruta_carpeta="Trozado", detalle=None)])
+    app = AppTest.from_file(str(ROOT / "app_pages/datos.py"), default_timeout=20).run(timeout=20)
     assert not app.exception
     html = html_app(app)
-    assert '<header class="sect"><h2>Archivos con error</h2>' in html
-    assert '<header class="sect"><h2>Historial de RUN</h2>' in html
+    assert '<header class="scope-heading"><h2>Datos y cargas</h2>' in html
+    assert '<header class="sect"><h2>Archivos que requieren revisión</h2>' in html
+    assert 'class="table-wrap table-wrap-texto"' in html
+    assert all(f"<th>{campo}</th>" in html for campo in ("Archivo", "Carpeta", "Problema"))
     assert "Error en &lt;ruta&gt; &amp; archivo:" in html and "detalle completo " * 100 in html
-    assert any(e.label == "Ver detalle: RUN_401.xlsx" for e in app.expander)
-    assert not any(s.value == "Archivos con error" for s in app.subheader)
+    assert "Fin del detalle." in html
+    assert "El archivo está dañado o no es un Excel válido (.xlsx)." in html
+    assert "BadZipFile" not in html and "ValueError:" not in html and "File is not a zip file" not in html
+    assert "RUN_403.xlsx" not in html
+    assert not app.expander
+    assert any(c.value == "2 archivos con error" for c in app.caption)
+    assert any(c.value == "Corrija el archivo en Drive; se reintenta en cada sincronización." for c in app.caption)

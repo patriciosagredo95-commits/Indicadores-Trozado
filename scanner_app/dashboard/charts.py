@@ -313,12 +313,11 @@ def distribucion_por_dimension(df: pd.DataFrame, dimension: str, metrica: str = 
 
 
 def rendimiento_diario(serie_larga: pd.DataFrame, referencia: float | None = None) -> alt.Chart:
-    """serie_larga: columnas fecha, serie ('Total'/'Turno 1'/'Turno 2'/'Turno 3'),
-    valor [%]. Series con paleta s1–s4 de Secado."""
-    dominio = ["Total", "Turno 1", "Turno 2", "Turno 3"]
-    escala = alt.Scale(
-        domain=dominio, range=["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
-    )
+    """serie_larga: columnas fecha, serie ('Total'/'Blank'/'CTK'), valor [%].
+    Blank y CTK llevan el mismo color que en la distribución por tipo; el
+    total va en tinta para distinguirlo de ambos."""
+    dominio = ["Total", "Blank", "CTK"]
+    escala = alt.Scale(domain=dominio, range=["#142126", "#2a78d6", "#eb6834"])
 
     grafico = (
         _chart(serie_larga)
