@@ -91,6 +91,47 @@ html,body,[data-testid="stAppViewContainer"],.stApp {background:var(--plane);col
 .composicion-leyenda li {display:flex;align-items:baseline;gap:8px;color:var(--gerencia-ink)}
 .composicion-leyenda strong {font-weight:600;font-variant-numeric:tabular-nums}
 .composicion-color {display:inline-block;flex:none;width:10px;height:10px;border-radius:1px}
+.escuadrias-resumen {margin:0 0 14px;font-size:13px;line-height:1.5}
+.escuadrias-resumen.crit {color:var(--crit-ink)}
+.escuadrias-resumen.good {color:var(--good-ink)}
+.escuadrias-resumen.neutral {color:var(--gerencia-muted)}
+.tabla-escuadrias td {font-family:var(--f-body);font-size:13px;font-variant-numeric:tabular-nums}
+.tabla-escuadrias th:nth-child(n+2):nth-child(-n+6),.tabla-escuadrias td:nth-child(n+2):nth-child(-n+6) {text-align:right}
+.tabla-escuadrias td:first-child {font-weight:600}
+/* Tablas de Estimación: columnas numéricas a la derecha. */
+.tabla-estimacion td {font-family:var(--f-body);font-size:13px;font-variant-numeric:tabular-nums}
+.tabla-estimacion:not(.tabla-estimacion-runs) th:nth-child(n+2):nth-child(-n+6),
+.tabla-estimacion:not(.tabla-estimacion-runs) td:nth-child(n+2):nth-child(-n+6),
+.tabla-estimacion-pedido th:nth-child(7),.tabla-estimacion-pedido td:nth-child(7) {text-align:right;width:11%;white-space:nowrap}
+.tabla-estimacion-estado th:nth-child(8),.tabla-estimacion-estado td:nth-child(8) {text-align:left;white-space:nowrap}
+.tabla-estimacion-runs th:nth-child(n+2):nth-child(-n+6),.tabla-estimacion-runs td:nth-child(n+2):nth-child(-n+6) {text-align:left}
+.tabla-estimacion-runs th:first-child,.tabla-estimacion-runs td:first-child,
+.tabla-estimacion-runs th:last-child,.tabla-estimacion-runs td:last-child {text-align:right}
+/* La lista de productos de cada RUN se ajusta en varias líneas en vez de salirse de la tabla. */
+.tabla-estimacion-runs td:nth-child(6) {white-space:normal;min-width:420px;line-height:1.5}
+.estimacion-limitante {display:inline-block;margin-left:6px;padding:2px 6px;border-radius:4px;background:#edf1f3;color:var(--gerencia-muted);font-size:11px;font-weight:500;vertical-align:middle}
+/* Ingreso y pedido comparten las tarjetas de sección; filas con cantidad y medida. */
+.st-key-estim-ingreso-panel {gap:12px}
+.st-key-estim-ingreso-panel [data-testid="stCaptionContainer"] p {font-size:12px}
+.st-key-estim-pedido-panel {gap:12px}
+.st-key-estim-pedido-panel [data-testid="stCaptionContainer"] {margin-bottom:10px}
+.st-key-estim-pedido-panel [class*="st-key-estim-pedido-fila-"] {padding:8px 0 12px;border-bottom:1px solid var(--grid)}
+.st-key-estim-pedido-panel [data-testid="stHorizontalBlock"] {gap:12px;flex-wrap:nowrap}
+.st-key-estim-pedido-cabecera .estim-pedido-columna {display:block;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--gerencia-muted)}
+.st-key-estim-pedido-cabecera .estim-pedido-cantidad {text-align:right}
+.st-key-estim-pedido-panel .estim-pedido-producto {display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere}
+.st-key-estim-pedido-panel .estim-pedido-producto strong {font-family:var(--f-body);font-size:14px;font-weight:600;line-height:1.4}
+.st-key-estim-pedido-panel .estim-pedido-producto span {font-size:12px;line-height:1.4;color:var(--gerencia-muted)}
+.st-key-estim-pedido-panel [data-testid="stNumberInput"] {max-width:180px;margin-left:auto}
+.st-key-estim-pedido-panel [data-testid="stNumberInput"] input {text-align:right}
+.st-key-estim-pedido-panel [data-testid="stButton"] button {min-height:32px;min-width:28px;padding:4px;border:0;background:transparent;color:var(--gerencia-muted)}
+.st-key-estim-pedido-panel [data-testid="stButton"] button:hover {background:transparent;color:var(--red)}
+.tabla-escuadrias .escuadria-bajo-meta,.tabla-escuadrias .escuadria-bajo-meta:hover {background:rgba(183,49,58,.06)}
+.tabla-escuadrias .escuadria-bajo-meta td:first-child {border-left:4px solid var(--red);padding-left:6px}
+.tabla-escuadrias .diferencia-negativa {color:var(--crit-ink);font-weight:700}
+.tabla-escuadrias .diferencia-positiva {color:var(--good-ink)}
 @media(max-width:1000px) {[data-testid="stMainBlockContainer"] {padding:25px 20px}.kpis {grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px) {[data-testid="stMainBlockContainer"] {padding:20px 12px}.brand {gap:10px}.mark {width:48px;height:48px}.masthead h1 {font-size:30px}.kpis {gap:9px}.kpi {padding:14px 12px;min-height:150px}.kpi-value {font-size:31px}.st-key-pestanas {gap:10px 18px!important}[class*="st-key-seccion-"] {padding:16px}}
 @media(prefers-reduced-motion:reduce) {* {transition:none!important;scroll-behavior:auto!important}}
+/* Clic, Mayús + clic y doble clic en los gráficos sirven para destacar curvas: sin selección de texto. */
+[data-testid="stVegaLiteChart"] {user-select:none;-webkit-user-select:none}

@@ -131,7 +131,7 @@ def test_navegacion_y_frescura(datos, monkeypatch):
     assert "RUN hasta 01-01-2020" in html_app(app)
     assert "Indicadores de Trozado" in html_app(app)
     assert [enlace.proto.label for enlace in app.get("page_link")] == [
-        "Inicio", "Datos y cargas"]
+        "Inicio", "Estimación", "Datos y cargas"]
     assert all(not enlace.proto.icon for enlace in app.get("page_link"))
     for pagina in ["datos", "dashboard"]:
         app.switch_page(f"app_pages/{pagina}.py").run(timeout=20)
@@ -649,15 +649,20 @@ def test_tabla_escuadrias_orden_run_unicos_y_estados(datos_periodos):
     tabla = next(h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
     assert re.findall(r'<th>(.*?)</th>', tabla) == [
         "Escuadría", "RUN", "Volumen (m³)", "Rendimiento del período (%)", "Meta (%)", "Diferencia (pp)", "Estado"]
-    filas = [re.findall(r'<td>(.*?)</td>', f) for f in re.findall(r'<tr>(.*?)</tr>', tabla, re.S)]
+    cuerpo = re.search(r'<tbody>(.*?)</tbody>', tabla, re.S)[1]
+    filas = [[re.sub(r'<[^>]+>', '', c) for c in re.findall(r'<td>(.*?)</td>', f)]
+             for f in re.findall(r'<tr[^>]*>(.*?)</tr>', cuerpo, re.S)]
     assert filas == [
-        ["21x100", "1", "7,00", "70,0 %", "90,0 %", "-20,0 pp", "Bajo meta"],
-        ["20,5x143", "1", "4,00", "40,0 %", "30,0 %", "+10,0 pp", "Cumple"],
-        ["48x84", "1", "3,00", "30,0 %", "—", "—", "Sin historial"],
+        ["21x100", "1", "7,00", "70,0 %", "90,0 %", "-20,0 pp", "▼ Bajo meta"],
+        ["20,5x143", "1", "4,00", "40,0 %", "30,0 %", "+10,0 pp", "▲ Cumple"],
+        ["48x84", "1", "3,00", "30,0 %", "—", "—", "– Sin historial"],
     ]
     # Tabla principal: sin alto máximo, para que ninguna escuadría quede oculta.
-    assert 'class="table-wrap table-wrap-completa"' in next(
+    assert 'class="table-wrap table-wrap-completa tabla-escuadrias"' in next(
         h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
+    assert '▼ 1 de 2 escuadrías bajo la meta: 21x100 (-20,0 pp).' in tabla
+    assert re.search(r'<tr class="escuadria-bajo-meta"><td>21x100</td>', tabla)
+    assert tabla.count('class="escuadria-bajo-meta"') == 1
 
 
 def test_meta_mismos_filtros_del_periodo(datos, monkeypatch):
@@ -858,7 +863,11 @@ def test_estados_comparan_valores_visibles(datos, monkeypatch, periodo, meta, cu
     assert ("Cumple la meta" if cumple_tarjeta else "Bajo la meta") in tarjeta
     assert f'kpi-value">{ui.numero(periodo)}<small>%</small>' in tarjeta
     tabla = next(h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
-    assert f"<td>{diferencia}</td>" in tabla and f"<td>{estado}</td>" in tabla
+    texto_tabla = re.sub(r'<[^>]+>', '', tabla)
+    assert diferencia in texto_tabla and estado in texto_tabla
+    assert ('class="escuadria-bajo-meta"' in tabla) is (estado == "Bajo meta")
+    assert ('class="diferencia-positiva"' in tabla) is diferencia.startswith('+')
+    assert ('class="diferencia-negativa"' in tabla) is diferencia.startswith('-')
     assert f"<td>{ui.numero(periodo, 1)} %</td>" in tabla and f"<td>{ui.numero(meta, 1)} %</td>" in tabla
 
 
@@ -963,3 +972,122 @@ def test_destino_unifica_nombres_repetidos_de_los_run():
     assert agregado["Base"] == pytest.approx(58.22)
     assert agregado["Mueble"] == pytest.approx(10.32)
     assert agregado["Pata Generica"] == pytest.approx(18.03)
+
+
+@pytest.mark.parametrize("cantidad", [1, 2, 3])
+def test_resumen_escuadrias_lista_conjuncion_y_escape(monkeypatch, cantidad):
+    capturas = []
+    monkeypatch.setattr(st, "html", capturas.append)
+    nombres = ['20,5x143 <A>', '42x84', '48x68'][:cantidad]
+    datos = pd.DataFrame([{"Escuadría": n, "Diferencia (pp)": "-4,3 pp", "Estado": "Bajo meta"}
+                          for n in nombres] + [{"Escuadría": "Sin datos", "Diferencia (pp)": "—", "Estado": "Sin historial"}])
+    original = datos.copy(deep=True)
+    ui.tabla_escuadrias(datos)
+    html = capturas[0]
+    lista = [n.replace('<A>', '&lt;A&gt;') + ' (-4,3 pp)' for n in nombres]
+    esperado = ', '.join(lista[:-1]) + ' y ' + lista[-1] if cantidad > 1 else lista[0]
+    assert f'▼ {cantidad} de {cantidad} escuadrías bajo la meta: {esperado}.' in html
+    assert html.count('class="escuadria-bajo-meta"') == cantidad
+    assert '<A>' not in html
+    pd.testing.assert_frame_equal(datos, original)
+
+
+@pytest.mark.parametrize("estado,resumen,tono", [
+    ("Cumple", "Todas las escuadrías con historial cumplen la meta.", "good"),
+    ("Sin historial", "No hay escuadrías con historial para comparar.", "neutral"),
+])
+def test_resumen_escuadrias_sin_incumplimientos(monkeypatch, estado, resumen, tono):
+    capturas = []
+    monkeypatch.setattr(st, "html", capturas.append)
+    ui.tabla_escuadrias(pd.DataFrame([{"Escuadría": "48x68", "Diferencia (pp)": "0,0 pp", "Estado": estado}]))
+    assert resumen in capturas[0] and f'escuadrias-resumen {tono}' in capturas[0]
+    assert 'diferencia-positiva' not in capturas[0] and 'diferencia-negativa' not in capturas[0]
+
+
+def test_unificar_productos_variante_mayor_volumen_sin_sinonimos():
+    from scanner_app.dashboard.nombres import unificar_nombres
+    from scanner_app.dashboard import charts
+
+    nombres = pd.Series([' CTK_peinazo_48X68_630 ', 'CTK_peinazo_48x68_630',
+                         'BL_48x68_puerta', 'BL_48x68_Puerta', '  pata   generica ', 'Pata Generica',
+                         'Base Americana', 'base', None, '   '])
+    volumen = pd.Series([2., 5., 6., 1., 10., 1., 3., 8., 2., 0.])
+    original = nombres.copy(deep=True)
+    unificados = unificar_nombres(nombres, volumen)
+    assert unificados.iloc[:6].tolist() == ['CTK_peinazo_48x68_630'] * 2 + ['BL_48x68_puerta'] * 2 + ['pata generica'] * 2
+    assert unificados.iloc[6:8].tolist() == ['Base Americana', 'base']
+    assert unificados.iloc[8:].isna().all()
+    destinos = charts.unificar_destinos(nombres, volumen)
+    assert destinos.iloc[4:8].tolist() == ['Pata Generica', 'Pata Generica', 'Base', 'Base']
+    pd.testing.assert_series_equal(nombres, original)
+
+
+def test_productos_aportes_suman_asignacion_con_run_ausentes_y_nulos(datos_periodos):
+    from scanner_app.dashboard import charts
+    from scanner_app.dashboard.rendimiento import productos_por_asignacion, promedio_por_lote
+
+    df = datos_periodos[0].copy()
+    # El mismo producto aparece en dos variantes, con filas repetidas en un RUN.
+    extra = df.iloc[0].copy()
+    extra['nombre'] = '  bl_21x100_base '
+    extra['volumen_nominal_m3'] = .25
+    extra['volumen_nominal_pct'] = .05
+    sin_run = dict(extra, run_id=None, nombre=None, volumen_nominal_m3=2., volumen_nominal_pct=.9)
+    df = pd.concat([df, extra.to_frame().T, pd.DataFrame([sin_run])], ignore_index=True)
+    original = df.copy(deep=True)
+    productos = productos_por_asignacion(df)
+    principal = charts._COLOR_ASIGNACION.domain[0]
+    assert productos.loc[(productos.asignacion == principal) & (productos.nombre == 'BL_21X100_Base'), 'valor'].iloc[0] == pytest.approx(65 / 3)
+    assert productos.loc[productos.nombre == 'Sin nombre', 'valor'].iloc[0] == 0
+    for asignacion in charts._COLOR_ASIGNACION.domain:
+        seleccion = productos[productos.asignacion == asignacion]
+        assert seleccion.valor.sum() == pytest.approx(promedio_por_lote(df, filtro_col='asignacion', filtro_val=asignacion))
+        assert seleccion.volumen_nominal_m3.sum() == pytest.approx(df.loc[df.asignacion == asignacion, 'volumen_nominal_m3'].sum())
+    pd.testing.assert_frame_equal(df, original)
+
+
+def test_tooltip_productos_top_tres_por_dia_y_asignacion(datos):
+    from scanner_app.dashboard import charts
+    from scanner_app.dashboard.rendimiento import serie_diaria_por_asignacion
+
+    base = datos.iloc[0].to_dict()
+    df = pd.DataFrame([dict(base, nombre=n, volumen_nominal_m3=v) for n, v in
+                       [('A', 6.), (' a ', 7.), ('B', 8.), ('C', .49), ('D', .1)]])
+    df = pd.concat([df, pd.DataFrame([
+        dict(base, fecha=date.today()-timedelta(days=1), nombre='Ayer', volumen_nominal_m3=50.),
+        dict(base, asignacion=charts._COLOR_ASIGNACION.domain[-1], nombre='Recuperado', volumen_nominal_m3=20.),
+    ])], ignore_index=True)
+    serie = serie_diaria_por_asignacion(df)
+    hoy = serie[serie.fecha == date.today()].set_index('asignacion')
+    assert hoy.loc[base['asignacion'], 'productos'] == 'a (13 m³) · B (8 m³) · C (<1 m³)'
+    assert hoy.loc[charts._COLOR_ASIGNACION.domain[-1], 'productos'] == 'Recuperado (20 m³)'
+    assert serie.loc[serie.fecha != date.today(), 'productos'].tolist() == ['Ayer (50 m³)']
+    tooltip = charts.rendimiento_por_asignacion_diario(serie).to_dict()['encoding']['tooltip']
+    assert {'field': 'productos', 'title': 'Productos', 'type': 'nominal'} in tooltip
+    assert list(serie_diaria_por_asignacion(df.iloc[:0])) == ['fecha', 'asignacion', 'valor', 'productos']
+
+
+def test_curvas_por_asignacion_seleccionables_y_sin_bloque_de_productos(datos, monkeypatch):
+    from scanner_app.dashboard import charts
+    from scanner_app.dashboard.rendimiento import serie_diaria_por_asignacion
+
+    grafico = charts.rendimiento_por_asignacion_diario(serie_diaria_por_asignacion(datos))
+    spec = grafico.to_dict()
+    assert spec['params'] == [{'name': 'asignacion_destacada', 'select': {'type': 'point', 'fields': ['asignacion']},
+                               'bind': 'legend'}]
+    assert spec['encoding']['opacity']['condition'] == {'param': 'asignacion_destacada', 'value': 1}
+    # Con etiquetas (gráfico por capas), la selección se captura en la capa de la línea.
+    etiquetado = charts.presentar(charts.con_etiquetas(grafico)).to_dict()
+    assert etiquetado['params'][0]['name'] == 'asignacion_destacada'
+    assert etiquetado['params'][0]['views'] == ['vista_marca']
+    capas = etiquetado['layer']
+    assert capas[0]['name'] == 'vista_marca'
+    assert all('params' not in capa for capa in capas)
+    assert all(capa['encoding']['opacity']['condition']['param'] == 'asignacion_destacada' for capa in capas)
+
+    monkeypatch.setattr(facts_repo, 'load_production', lambda *a, **kw: datos.copy())
+    app = AppTest.from_file(str(ROOT / 'app_pages/dashboard.py'), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    assert not any('Productos asignados' in h.proto.body for h in app.get('html'))
+    app.toggle(key='etiquetas-Comportamiento por asignación en el tiempo').set_value(True).run()
+    assert not app.exception

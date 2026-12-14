@@ -25,6 +25,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from scanner_app.dashboard.nombres import unificar_nombres
+
 from scanner_app.config import (
     ASIGNACION_CO_PRODUCTO_PRINCIPAL,
     ASIGNACION_CO_PRODUCTO_SECUNDARIO,
@@ -157,12 +159,34 @@ def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(filas)
 
 
+def productos_por_asignacion(df: pd.DataFrame) -> pd.DataFrame:
+    """Volumen y aporte al promedio de TODOS los RUN del período por producto.
+
+    Sumar los porcentajes por RUN y dividir por el total de RUN equivale a
+    promedio_por_lote con filtro, incluyendo los RUN sin ese producto como 0.
+    Los nombres ausentes se incluyen para que los aportes sigan sumando el total.
+    """
+    columnas = ["asignacion", "nombre", "volumen_nominal_m3", "valor"]
+    if df.empty or "nombre" not in df:
+        return pd.DataFrame(columns=columnas)
+    datos = df.assign(nombre=unificar_nombres(df["nombre"], df["volumen_nominal_m3"]).fillna("Sin nombre"))
+    claves = ["asignacion", "nombre"]
+    volumenes = datos.groupby(claves)["volumen_nominal_m3"].sum()
+    con_run = datos[datos["run_id"].notna()]
+    lotes = con_run["run_id"].nunique()
+    aportes = con_run.groupby(claves)["volumen_nominal_pct"].sum() * 100 / lotes if lotes else pd.Series(dtype=float)
+    return (volumenes.to_frame().assign(valor=aportes).fillna({"valor": 0.0}).reset_index()
+            .sort_values("volumen_nominal_m3", ascending=False, kind="stable")[columnas])
+
+
 def serie_diaria_por_asignacion(df: pd.DataFrame) -> pd.DataFrame:
     """Formato largo (fecha, asignacion, valor) -- mismo método que
     serie_diaria_rendimiento (promedio por RUN) pero desglosado por categoría
-    de Asignación."""
+    de Asignación, con los tres productos de mayor volumen de cada día."""
+    from scanner_app.dashboard.ui import numero_pequeno
+
     if df.empty:
-        return pd.DataFrame(columns=["fecha", "asignacion", "valor"])
+        return pd.DataFrame(columns=["fecha", "asignacion", "valor", "productos"])
 
     categorias = [
         ASIGNACION_PRODUCTO_PRINCIPAL,
@@ -172,8 +196,13 @@ def serie_diaria_por_asignacion(df: pd.DataFrame) -> pd.DataFrame:
     ]
     filas = []
     for fecha, grupo in df.groupby("fecha"):
+        productos = productos_por_asignacion(grupo)
         for categoria in categorias:
             sub = grupo[grupo["asignacion"] == categoria]
             if not sub.empty:
-                filas.append({"fecha": fecha, "asignacion": categoria, "valor": promedio_por_lote(sub)})
+                principales = productos[productos["asignacion"] == categoria].head(3)
+                detalle = " · ".join(f"{p.nombre} ({numero_pequeno(p.volumen_nominal_m3)} m³)"
+                                     for p in principales.itertuples(index=False))
+                filas.append({"fecha": fecha, "asignacion": categoria, "valor": promedio_por_lote(sub),
+                              "productos": detalle or "Sin productos en el período."})
     return pd.DataFrame(filas)

@@ -15,6 +15,7 @@ from scanner_app.config import (
     ASIGNACION_RECUPERACION,
 )
 from scanner_app.dashboard.rendimiento import agrupar_periodo
+from scanner_app.dashboard.nombres import unificar_nombres
 
 # Colores operativos de gerencia.css.html; el rojo de marca no codifica datos.
 _PALETTE = {
@@ -98,8 +99,13 @@ def con_etiquetas(grafico):
             texto["text"] = {"field": f"{campo}{sufijo}_cl_0", "type": "nominal"}
             estilo = dict(type="text", color="#142126", fontSize=11)
             estilo.update(dict(align="left", baseline="middle", dx=6) if horizontal else dict(dy=-10))
+            # Una selección (p. ej. destacar una curva) en un gráfico por capas
+            # debe indicar en qué vista se captura: la capa de la marca original.
+            parametros = nodo.pop("params", None)
+            if parametros:
+                nodo["params"] = [dict(p, views=["vista_marca"]) if "select" in p else p for p in parametros]
             nodo["layer"] = [
-                {"mark": nodo.pop("mark"), "encoding": encoding},
+                {"mark": nodo.pop("mark"), "encoding": encoding, **({"name": "vista_marca"} if parametros else {})},
                 {"mark": dict(estilo, stroke="#ffffff", strokeWidth=3), "encoding": deepcopy(texto)},
                 {"mark": estilo, "encoding": texto},
             ]
@@ -321,19 +327,10 @@ def unificar_destinos(destinos: pd.Series, volumen: pd.Series) -> pd.Series:
     Fuera de los sinónimos, se muestra la variante de mayor volumen que parte
     con mayúscula; si ninguna parte con mayúscula, se capitaliza la primera letra."""
     limpios = destinos.map(lambda v: " ".join(str(v).split()) if pd.notna(v) and str(v).strip() else None)
-    # pandas puede convertir los None en NaN (float): solo los textos son destinos.
-    claves = limpios.map(lambda v: _DESTINO_SINONIMOS.get(v.casefold(), v).casefold() if isinstance(v, str) else None)
+    limpios = limpios.map(lambda v: _DESTINO_SINONIMOS.get(v.casefold(), v) if isinstance(v, str) else None)
+    unificados = unificar_nombres(limpios, volumen, preferir_mayuscula=True)
     fijos = {nombre.casefold(): nombre for nombre in _DESTINO_SINONIMOS.values()}
-    nombres = {}
-    grupos = pd.DataFrame({"clave": claves, "nombre": limpios, "volumen": volumen}).dropna(subset=["clave"])
-    for clave, grupo in grupos.groupby("clave"):
-        if clave in fijos:
-            nombres[clave] = fijos[clave]
-            continue
-        variantes = grupo.groupby("nombre")["volumen"].sum().sort_values(ascending=False, kind="stable").index
-        elegido = next((v for v in variantes if v[:1].isupper()), variantes[0])
-        nombres[clave] = elegido[:1].upper() + elegido[1:]
-    return claves.map(nombres)
+    return unificados.map(lambda v: fijos.get(v.casefold(), v) if isinstance(v, str) else v)
 
 
 def pareto_destino_recuperacion(df: pd.DataFrame) -> alt.Chart:
@@ -365,11 +362,15 @@ def pareto_destino_recuperacion(df: pd.DataFrame) -> alt.Chart:
 def rendimiento_por_asignacion_diario(serie: pd.DataFrame, *, dominio_fechas=None) -> alt.Chart:
     """serie: salida de rendimiento.serie_diaria_por_asignacion -- comportamiento
     en el tiempo de Producto Principal / Co-Producto Principal / Co-Producto
-    Secundario / Recuperación."""
+    Secundario / Recuperación. Un clic en una curva o en la leyenda la destaca
+    (Mayús + clic suma otra; doble clic vuelve a mostrar todas)."""
+    seleccion = alt.selection_point(name="asignacion_destacada", fields=["asignacion"], bind="legend")
     return (
         _chart(serie)
         .mark_line(point=True, strokeWidth=2)
+        .add_params(seleccion)
         .encode(
+            opacity=alt.condition(seleccion, alt.value(1), alt.value(.12)),
             x=alt.X("fecha:T", axis=_axis_fecha("Día"), scale=_escala_fecha(dominio_fechas)),
             y=alt.Y("valor:Q", title="Rendimiento (%)", axis=_eje_y(), scale=_escala_porcentaje(serie)),
             color=alt.Color("asignacion:N", title="Asignación", scale=_COLOR_ASIGNACION),
@@ -377,6 +378,7 @@ def rendimiento_por_asignacion_diario(serie: pd.DataFrame, *, dominio_fechas=Non
                 alt.Tooltip("fecha:T", title="Fecha", format="%d-%m-%Y"),
                 alt.Tooltip("asignacion_etiqueta:N", title="Asignación"),
                 _tooltip("valor", "Rendimiento [%]"),
+                alt.Tooltip("productos:N", title="Productos"),
             ],
         )
         .properties(height=350, padding=_PADDING_DIARIO)

@@ -9,7 +9,7 @@ from scanner_app.dashboard.rendimiento import (
 )
 from scanner_app.dashboard.ui import (
     composicion_rendimiento, delta, encabezado, grafico, numero,
-    periodo_anterior, redondear, seccion, tabla, tarjetas,
+    periodo_anterior, redondear, seccion, tabla_escuadrias, tarjetas,
 )
 from scanner_app.db import sesion_lectura
 from scanner_app.repository import facts_repo, master_repo
@@ -17,13 +17,13 @@ from scanner_app.repository import facts_repo, master_repo
 encabezado("Resultados del período", "Rendimiento nominal (promedio por RUN), producción y escuadrías del período seleccionado.")
 
 
-@st.cache_data(ttl="2m")
+@st.cache_data(ttl="2m", show_spinner="Cargando escuadrías…")
 def _cargar_escuadrias() -> list[str]:
     with sesion_lectura() as s:
         return master_repo.get_escuadrias_distintas(s)
 
 
-@st.cache_data(ttl="2m")
+@st.cache_data(ttl="2m", show_spinner="Cargando los RUN…")
 def cargar_datos(fecha_desde, fecha_hasta, escuadria, turno, incluir_rechazo):
     with sesion_lectura() as s:
         return facts_repo.load_production(
@@ -111,7 +111,9 @@ with seccion("Composición del rendimiento", "Cómo se reparte el rendimiento to
                           valor=getattr(r, campo) if disponible else None, anterior=base))
     composicion_rendimiento(items)
 
-grafico("Comportamiento por asignación en el tiempo", "Rendimiento por asignación, día a día, con la metodología del reporte histórico.",
+grafico("Comportamiento por asignación en el tiempo",
+        "Rendimiento por asignación, día a día, con la metodología del reporte histórico. "
+        "Clic en una curva o en la leyenda para destacarla; Mayús + clic para sumar otra; doble clic para ver todas.",
         charts.rendimiento_por_asignacion_diario(serie_diaria_por_asignacion(df), dominio_fechas=dominio_fechas))
 if "destino_recuperacion" in df and df["destino_recuperacion"].notna().any():
     grafico("Destino de la recuperación", "Volumen recuperado por destino, de mayor a menor.",
@@ -137,4 +139,4 @@ with seccion("Escuadrías del período", "Rendimiento de cada escuadría compara
             "Diferencia (pp)": delta(diferencia, 0, "pp", decimales=1) if tiene_historial else "—",
             "Estado": ("Cumple" if diferencia >= 0 else "Bajo meta") if tiene_historial else "Sin historial",
         })
-    tabla(pd.DataFrame(filas), completa=True)
+    tabla_escuadrias(pd.DataFrame(filas))

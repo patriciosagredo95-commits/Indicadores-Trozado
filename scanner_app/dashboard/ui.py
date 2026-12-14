@@ -32,6 +32,11 @@ def numero(valor, decimales=0):
     return f"{redondear(valor, decimales):,.{decimales}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def numero_pequeno(valor):
+    """Enteros chilenos, distinguiendo los aportes positivos que redondean a 0."""
+    return "<1" if pd.notna(valor) and 0 < valor < .5 else numero(valor)
+
+
 def delta(actual, anterior, unidad="%", decimales=0):
     if anterior is None:
         return None
@@ -164,7 +169,7 @@ def seccion(titulo, descripcion="", *, control_etiquetas=False):
         yield etiquetas
 
 
-def tabla(datos, *, ajustar_texto=False, completa=False):
+def tabla(datos, *, ajustar_texto=False, completa=False, clase=""):
     """Tabla de consulta con números chilenos, sin alterar el DataFrame original."""
     datos = datos.copy()
     etiquetas = {"valor": "Rendimiento (%)", "periodo": "Período", "fecha": "Fecha",
@@ -172,7 +177,8 @@ def tabla(datos, *, ajustar_texto=False, completa=False):
                  "total_cortes": "Cortes", "serie": "Serie", "asignacion": "Asignación",
                  "escuadria": "Escuadría", "operador": "Operador", "tipo": "Tipo",
                  "destino_recuperacion": "Destino de recuperación", "rendimiento_pct": "Rendimiento (%)",
-                 "referencia": "Referencia", "estado": "Estado", "indice_rendimiento": "Índice de rendimiento (%)"}
+                 "referencia": "Referencia", "estado": "Estado", "indice_rendimiento": "Índice de rendimiento (%)",
+                 "productos": "Productos"}
     for campo in datos:
         if campo in {"fecha", "periodo"}:
             datos[campo] = pd.to_datetime(datos[campo], errors="coerce").dt.strftime("%d-%m-%Y").fillna("—")
@@ -187,16 +193,57 @@ def tabla(datos, *, ajustar_texto=False, completa=False):
                 if isinstance(v, (date, datetime)) else v)
     datos = datos.rename(columns=etiquetas)
     # completa: sin alto máximo, para tablas principales que deben verse enteras.
-    clase = "table-wrap" + (" table-wrap-texto" if ajustar_texto else "") + (" table-wrap-completa" if completa else "")
-    st.html(f'<div class="{clase}" tabindex="0" role="region" aria-label="Tabla de datos">' +
+    clases = ("table-wrap" + (" table-wrap-texto" if ajustar_texto else "")
+              + (" table-wrap-completa" if completa else "") + (f" {escape(clase)}" if clase else ""))
+    st.html(f'<div class="{clases}" tabindex="0" role="region" aria-label="Tabla de datos">' +
             datos.to_html(index=False, escape=True, na_rep="—", border=0) + '</div>')
 
 
-def grafico(titulo, descripcion, chart):
+def tabla_escuadrias(datos):
+    """Presenta las filas ya calculadas y formateadas, conservando sus decimales."""
+    bajo_meta = datos[datos["Estado"] == "Bajo meta"]
+    con_historial = datos[datos["Estado"] != "Sin historial"]
+    if not bajo_meta.empty:
+        nombres = [f'{f["Escuadría"]} ({f["Diferencia (pp)"]})' for _, f in bajo_meta.iterrows()]
+        lista = ", ".join(nombres[:-1]) + " y " + nombres[-1] if len(nombres) > 1 else nombres[0]
+        resumen = f"{numero(len(bajo_meta))} de {numero(len(con_historial))} escuadrías bajo la meta: {lista}."
+        tono, icono = "crit", "▼"
+    elif not con_historial.empty:
+        resumen = "Todas las escuadrías con historial cumplen la meta."
+        tono, icono = "good", "▲"
+    else:
+        resumen = "No hay escuadrías con historial para comparar."
+        tono, icono = "neutral", "–"
+    filas = []
+    for _, fila in datos.iterrows():
+        estado = fila["Estado"]
+        tono_estado, simbolo = {"Cumple": ("good", "▲"), "Bajo meta": ("crit", "▼"),
+                               "Sin historial": ("neutral", "–")}[estado]
+        celdas = []
+        for campo, valor in fila.items():
+            texto = escape(str(valor))
+            if campo == "Estado":
+                texto = f'<span class="badge {tono_estado}">{simbolo} {texto}</span>'
+            elif campo == "Diferencia (pp)":
+                clase = "diferencia-negativa" if estado == "Bajo meta" else "diferencia-positiva" if str(valor).startswith("+") else ""
+                if clase:
+                    texto = f'<span class="{clase}">{texto}</span>'
+            celdas.append(f'<td>{texto}</td>')
+        clase = ' class="escuadria-bajo-meta"' if estado == "Bajo meta" else ""
+        filas.append(f'<tr{clase}>' + "".join(celdas) + '</tr>')
+    st.html(f'<div class="escuadrias-periodo"><p class="escuadrias-resumen {tono}">{icono} {escape(resumen)}</p>'
+            '<div class="table-wrap table-wrap-completa tabla-escuadrias" tabindex="0" role="region" aria-label="Escuadrías del período">'
+            '<table><thead><tr>' + "".join(f'<th>{escape(str(c))}</th>' for c in datos.columns) + '</tr></thead>'
+            '<tbody>' + "".join(filas) + '</tbody></table></div></div>')
+
+
+def grafico(titulo, descripcion, chart, *, contenido_extra=None):
     from scanner_app.dashboard import charts
 
     with seccion(titulo, descripcion, control_etiquetas=True) as etiquetas:
         st.altair_chart(charts.presentar(charts.con_etiquetas(chart) if etiquetas else chart), width="stretch", theme=None)
+        if contenido_extra is not None:
+            contenido_extra()
         with st.expander("Ver detalle"):
             for datos in charts.datos_grafico(chart):
                 tabla(datos)
