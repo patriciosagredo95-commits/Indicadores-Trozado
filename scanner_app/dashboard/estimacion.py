@@ -6,9 +6,6 @@ from math import isfinite
 
 import pandas as pd
 
-from scanner_app.dashboard.nombres import unificar_nombres
-
-
 COINCIDENCIA_MINIMA = 0.5
 MAXIMO_RUN = 10
 RUN_MINIMOS_PARA_PERCENTILES = 4
@@ -16,6 +13,101 @@ RUN_CONFIANZA_ALTA = 6
 COINCIDENCIA_CONFIANZA_ALTA = 0.75
 RUN_CONFIANZA_MEDIA = 3
 COINCIDENCIA_CONFIANZA_MEDIA = 0.6
+
+# Equivalencias de presentación, editables sin cambiar los códigos del scanner.
+PALABRAS_NOMBRE_CLARO = {
+    "flejes": "fleje", "pta": "puerta", "panelexp": "panel exp.",
+    "cilindrica": "cilíndrica", "generica": "genérica", "medula": "médula",
+    "comoda": "cómoda", "sofa": "sofá", "peldano": "peldaño", "zocalo": "zócalo",
+}
+
+
+def _partes_nombre(codigo, escuadria=""):
+    """Prefijo, medidas nominales y palabras a cada lado de la sección."""
+    texto = str(codigo).strip()
+    prefijo = re.match(r"^(CTK|BL|RR)[_\-\s]+", texto, re.IGNORECASE)
+    tipo = prefijo[1].upper() if prefijo else ""
+    resto = texto[prefijo.end():] if prefijo else texto
+    rr = re.match(r"^(\d{1,2})(?=[_\-\s]|$)", resto) if tipo == "RR" else None
+    numero_rr = rr[1] if rr else None
+    if rr:
+        resto = resto[rr.end():]
+    seccion = re.search(r"(\d+(?:_\d+)?)[xX](\d+)(?:[xX](\d+))?", resto)
+    antes = re.split(r"[_\-\s]+", resto[:seccion.start()]) if seccion else []
+    despues = re.split(r"[_\-\s]+", resto[seccion.end():] if seccion else resto)
+    largo = int(seccion[3]) if seccion and seccion[3] else None
+    if largo is None:
+        for tokens in (antes, despues):
+            indice = next((i for i, t in enumerate(tokens) if re.fullmatch(r"\d{3,4}", t) and int(t) >= 100), None)
+            if indice is not None:
+                largo = int(tokens.pop(indice))
+                break
+    if seccion:
+        espesor, ancho = seccion[1].replace("_", ","), seccion[2]
+    else:
+        ingreso = re.fullmatch(r"\s*(\d+(?:[_,.]\d+)?)\s*[xX×]\s*(\d+)\s*", str(escuadria))
+        espesor, ancho = (re.sub(r"[_.]", ",", ingreso[1]), ingreso[2]) if ingreso else (None, None)
+    return tipo, espesor, ancho, largo, numero_rr, [t for t in antes if t], [t for t in despues if t]
+
+
+def nombre_claro(codigo, tipo="", escuadria="") -> str:
+    """Nombre legible sin alterar el código usado para identificar el producto."""
+    original = "" if codigo is None else str(codigo)
+    if not original.strip() or original.strip().casefold() == "sin nombre":
+        return original
+    prefijo, espesor, ancho, largo, rr, antes, despues = _partes_nombre(original, escuadria)
+    if espesor is None or float(espesor.replace(",", ".")) <= 0 or int(ancho) <= 0:
+        return original
+    palabras = antes + despues
+    if any(not re.fullmatch(r"[^\W_]+", p) for p in palabras):
+        return original
+    tipo = str(tipo).strip().upper()
+
+    def traducir(palabra):
+        return PALABRAS_NOMBRE_CLARO.get(palabra.casefold(), palabra.lower())
+
+    def sigla(palabra):
+        # Siglas de 2–3 letras escritas en mayúsculas (FC, PS, EXP): se dejan tal cual.
+        return (palabra.casefold() not in PALABRAS_NOMBRE_CLARO and palabra.isalpha()
+                and palabra.isupper() and 2 <= len(palabra) <= 3)
+
+    if prefijo == "RR" or tipo in {"RECUP", "RR"}:
+        producto = "Recuperación" + (" " + " ".join(map(traducir, palabras)) if palabras else "")
+        variante = f"RR {rr}" if rr else ""
+    else:
+        block = prefijo == "BL" or tipo in {"BLANK", "BL"}
+        if block:
+            producto = "Block" + (" " + traducir(palabras[0]) if palabras else "")
+            variantes = palabras[1:]
+        else:
+            principales, variantes = (antes, despues) if antes else (despues[:1], despues[1:])
+            if not principales or not any(any(c.isalpha() for c in p) for p in principales):
+                return original
+            producto = " ".join(p if sigla(p) else traducir(p) for p in principales)
+            producto = producto[:1].upper() + producto[1:]
+        variante = " ".join(p if sigla(p) else traducir(p).capitalize() for p in variantes)
+    medidas = f"{espesor}×{ancho}"
+    if largo is not None:
+        medidas += "×" + f"{largo:,}".replace(",", ".")
+    return " · ".join([f"{producto} {medidas}", *([variante] if variante else []), *(["CTK"] if tipo == "CTK" else [])])
+
+
+def nombres_claros(informacion, escuadria) -> dict:
+    """Distingue todas las colisiones dentro de la escuadría, incluidos subproductos."""
+    nombres = {codigo: nombre_claro(codigo, fila.tipo, escuadria) for codigo, fila in informacion.iterrows()}
+    repetidos = pd.Series(nombres, dtype=str).duplicated(keep=False)
+    return {codigo: f"{nombre} · {codigo}" if repetidos.loc[codigo] else nombre for codigo, nombre in nombres.items()}
+
+
+def opciones_productos(informacion, escuadria, nombres):
+    """Familia, largo nominal (desconocidos al final), nombre claro y código."""
+    def orden(codigo):
+        largo = _partes_nombre(codigo)[3]
+        return (informacion.loc[codigo, "familia"].casefold(),
+                largo if largo is not None else float("inf"), nombres[codigo], codigo)
+
+    return sorted((p for p in informacion.index if producto_para_pedido(p, informacion.loc[p, "familia"], escuadria)),
+                  key=orden)
 
 
 def nivel_confianza(runs, parecido_promedio):
@@ -35,6 +127,7 @@ def limites_habituales(datos, medida, runs):
 # Agregar (familia, condición(nombre, palabras, tipo)) antes del caso general
 # correspondiente. Se usa la primera condición verdadera; el orden importa.
 REGLAS_FAMILIA = [
+    ("Muestras y pruebas", lambda n, p, t: "muestra" in n or "prueba" in n),
     ("Recuperación", lambda n, p, t: t == "RECUP"),
     ("Pallet y taco", lambda n, p, t: t in {"TACO", "PALLET"} or bool(p & {"pallet", "taco"})),
     ("Block puerta", lambda n, p, t: _es_block(n, t) and "puerta" in n),
@@ -59,7 +152,6 @@ REGLAS_FAMILIA = [
     ("PS", lambda n, p, t: "ps" in p),
     ("Panel exp.", lambda n, p, t: "panel" in n),
     ("Tabla de picar", lambda n, p, t: "picar" in n),
-    ("Muestras y pruebas", lambda n, p, t: "muestra" in n or "prueba" in n),
     ("Otros CTK", lambda n, p, t: True),
 ]
 
@@ -77,6 +169,44 @@ def familia_producto(nombre, tipo="") -> str:
 
 def es_subproducto(familia) -> bool:
     return familia in {"Recuperación", "Pallet y taco"} or str(familia).startswith("Block")
+
+
+def clave_producto(nombre) -> str:
+    """Une variantes de escritura sin alterar las dimensiones ni los sufijos."""
+    clave = re.sub(r"[\s_-]+", "_", str(nombre).casefold()).strip("_").removeprefix("ctk_")
+    # El largo pegado a la sección con «x» equivale al largo separado con «_»:
+    # 20_5x68x1000 = 20_5x68_1000. El «_» del espesor (20_5) no se toca.
+    return re.sub(r"(\d+(?:_\d+)?x\d+)x(\d{3,4})(?!\d)", r"\1_\2", clave)
+
+
+def producto_para_pedido(nombre, familia, escuadria) -> bool:
+    """Oculta muestras y secciones incompatibles, sin descartar su producción."""
+    if familia == "Muestras y pruebas":
+        return False
+    patron = r"(\d+(?:[_,.]\d+)?)\s*[xX]\s*(\d+(?:[_,.]\d+)?)"
+    secciones = [re.search(patron, str(valor)) for valor in (nombre, escuadria)]
+    if not all(secciones):
+        return True
+    producto, ingreso = [
+        [float(re.sub(r"[_,]", ".", medida)) for medida in seccion.groups()]
+        for seccion in secciones
+    ]
+    return all(abs(a - b) <= 1.0 for a, b in zip(producto, ingreso))
+
+
+def _nombres_productos(base):
+    """Presenta la variante con más volumen, más RUN y menor nombre, en ese orden."""
+    limpios = base["nombre"].map(
+        lambda n: " ".join(str(n).split()) if pd.notna(n) and str(n).strip() else None)
+    claves = limpios.map(lambda n: clave_producto(n) if n is not None else None)
+    variantes = pd.DataFrame({
+        "clave": claves, "nombre": limpios, "volumen": base["volumen_nominal_m3"], "run_id": base["run_id"],
+    }).groupby(["clave", "nombre"]).agg(volumen=("volumen", "sum"), runs=("run_id", "nunique")).reset_index()
+    elegidos = (variantes.sort_values(["volumen", "runs", "nombre"], ascending=[False, False, True])
+                .drop_duplicates("clave").set_index("clave")["nombre"])
+    # Se muestra sin «_» o «-» sobrantes al inicio o al final, ni «__» repetidos.
+    elegidos = elegidos.map(lambda n: re.sub(r"_{2,}", "_", n).strip("_- ") or n)
+    return claves.map(elegidos).fillna("Sin nombre")
 
 
 def _tipos_productos(base):
@@ -99,7 +229,7 @@ def base_produccion(df: pd.DataFrame) -> pd.DataFrame:
     for campo in ["volumen_nominal_m3", "volumen_nominal_pct", "cantidad_pcs"]:
         base[campo] = pd.to_numeric(base[campo], errors="coerce").fillna(0)
     base["largo_m"] = pd.to_numeric(base.get("largo_m", float("nan")), errors="coerce")
-    base["producto"] = unificar_nombres(base["nombre"], base["volumen_nominal_m3"]).fillna("Sin nombre")
+    base["producto"] = _nombres_productos(base)
     base["tipo"] = base["tipo"].fillna("").astype(str).str.strip().str.upper()
     return base
 
@@ -112,6 +242,7 @@ def informacion_productos(df: pd.DataFrame) -> pd.DataFrame:
     base["largo_mm"] = largo.where((largo > 0) & (largo < float("inf")))
     productos = base.groupby("producto").agg(runs=("run_id", "nunique"), largo_mm=("largo_mm", "median"))
     productos["familia"] = [familia_producto(n, tipos.get(n, "")) for n in productos.index]
+    productos["tipo"] = [tipos.get(n, "") for n in productos.index]
     return productos
 
 
@@ -137,9 +268,9 @@ def programas_por_run(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _programa_unificado(base, programa):
-    nombres = {n.casefold(): n for n in base.get("producto", [])}
+    nombres = {clave_producto(n): n for n in base.get("producto", [])}
     limpios = {" ".join(str(p).split()) for p in programa if pd.notna(p) and str(p).strip()}
-    return {nombres.get(p.casefold(), p) for p in limpios}
+    return {nombres.get(clave_producto(p), p) for p in limpios}
 
 
 def coincidencias_por_run(df: pd.DataFrame, programa) -> pd.DataFrame:
@@ -214,7 +345,7 @@ class VolumenNecesario:
 
 
 def calcular_pedido(estimacion: Estimacion, pedidos: dict[str, float],
-                    medidas: dict[str, str] | None = None) -> VolumenNecesario:
+                    medidas: dict[str, str] | None = None, *, nombres: dict | None = None) -> VolumenNecesario:
     """Dimensiona por unidades o m³ terminados, usando el mismo volumen por pieza."""
     medidas = medidas or {}
     if any(m not in {"Unid.", "m³", None} for m in medidas.values()):
@@ -226,17 +357,18 @@ def calcular_pedido(estimacion: Estimacion, pedidos: dict[str, float],
     volumen, minimo, maximo, limitante = None, 0., 0., None
     advertencias = []
     for producto, cantidad in pedidos.items():
+        nombre = (nombres or {}).get(producto, producto)
         if cantidad == 0:
             continue
         objetivo = estimacion.productos.loc[estimacion.productos.producto == producto]
         if (objetivo.empty or objetivo.iloc[0].runs == 0
                 or not isfinite(objetivo.iloc[0].unidades) or objetivo.iloc[0].unidades <= 0):
-            advertencias.append(f"No hay datos de {producto} en los RUN usados: el volumen no lo considera.")
+            advertencias.append(f"No hay datos de {nombre} en los RUN usados: el volumen no lo considera.")
             continue
         datos = objetivo.iloc[0]
         if medidas.get(producto) == "m³":
             if not isfinite(datos.m3_por_pieza) or datos.m3_por_pieza <= 0:
-                advertencias.append(f"No hay datos de {producto} en los RUN usados: el volumen no lo considera.")
+                advertencias.append(f"No hay datos de {nombre} en los RUN usados: el volumen no lo considera.")
                 continue
             cantidad /= datos.m3_por_pieza
         requerido = float(cantidad * estimacion.volumen_entrada / datos.unidades)
@@ -246,7 +378,7 @@ def calcular_pedido(estimacion: Estimacion, pedidos: dict[str, float],
         minimo = max(minimo, float(cantidad * estimacion.volumen_entrada / superior))
         if inferior <= 0:
             maximo = None
-            advertencias.append(f"{producto} no salió en todos los RUN usados: el volumen puede ser mayor.")
+            advertencias.append(f"{nombre} no salió en todos los RUN usados: el volumen puede ser mayor.")
         elif maximo is not None:
             maximo = max(maximo, float(cantidad * estimacion.volumen_entrada / inferior))
     return VolumenNecesario(volumen, minimo if volumen is not None else None,

@@ -17,11 +17,157 @@ from scanner_app.dashboard import ui
 from scanner_app.dashboard.estimacion import (
     COINCIDENCIA_MINIMA, MAXIMO_RUN, RUN_MINIMOS_PARA_PERCENTILES,
     base_produccion, calcular_estimacion, calcular_pedido, calcular_volumen_necesario, es_subproducto,
-    coincidencias_por_run, familia_producto, informacion_productos, limites_habituales, nivel_confianza, programas_por_run,
+    clave_producto, coincidencias_por_run, familia_producto, informacion_productos, limites_habituales,
+    nivel_confianza, nombre_claro, nombres_claros, opciones_productos, producto_para_pedido, programas_por_run,
 )
 from scanner_app.repository import facts_repo
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("codigo,tipo,escuadria,esperado", [
+    ("CTK_20_5X68_1990_FLEJES_EXP", "CTK", "20,5x68", "Fleje 20,5×68×1.990 · EXP · CTK"),
+    ("CTK_20_5X68X889_MASONITE_NUDOSO", "CTK", "20,5x68", "Masonite 20,5×68×889 · Nudoso · CTK"),
+    ("20_5X68X889_MASONITE", "CTK", "20,5x68", "Masonite 20,5×68×889 · CTK"),
+    ("CTK_peinazo_48x68_730_turin", "CTK", "48x68", "Peinazo 48×68×730 · Turin · CTK"),
+    ("CTK_peinazo_48X68_680_PTA-MURANO", "CTK", "48x68", "Peinazo 48×68×680 · Puerta Murano · CTK"),
+    ("CTK_peinazo_48X68_630_PNZ-MURANO", "CTK", "48x68", "Peinazo 48×68×630 · PNZ Murano · CTK"),
+    ("CTK_batiente_48x68_2020", "CTK", "48x68", "Batiente 48×68×2.020 · CTK"),
+    ("CTK_PATA_CILINDRICA_48x68_750", "CTK", "48x68", "Pata cilíndrica 48×68×750 · CTK"),
+    ("CTK_48X68_630_Pata_Cilindrica", "CTK", "48x68", "Pata 48×68×630 · Cilíndrica · CTK"),
+    ("CTK_20_5x68_610_Pierna_Ferrara", "CTK", "20,5x68", "Pierna 20,5×68×610 · Ferrara · CTK"),
+    # Siglas cortas en mayúsculas se conservan también en el nombre del producto.
+    ("CTK_20_5x68_920_FC_Comoda", "CTK", "20,5x68", "FC 20,5×68×920 · Cómoda · CTK"),
+    ("CTK_20_5X68_410_FC", "CTK", "20,5x68", "FC 20,5×68×410 · CTK"),
+    ("CTK_20_5x68_420_cub_eco_2", "CTK", "20,5x68", "Cub 20,5×68×420 · Eco 2 · CTK"),
+    ("CTK_Panelexp_20_5x68x630_", "CTK", "20,5x68", "Panel exp. 20,5×68×630 · CTK"),
+    ("CTK_21x68x1959_Base_TROZO-DELGA2", "CTK", "20,5x68", "Base 21×68×1.959 · Trozo Delga2 · CTK"),
+    ("BL_20_5x68_Mueble", "BLANK", "20,5x68", "Block mueble 20,5×68"),
+    ("BL_20_5x68_Mueble-PECAS", "BLANK", "20,5x68", "Block mueble 20,5×68 · Pecas"),
+    ("BL_48x68_300", "BLANK", "48x68", "Block 48×68×300"),
+    ("BL_48x68_PATA_RECTANGULAR", "BLANK", "48x68", "Block pata 48×68 · Rectangular"),
+    ("RR_56_Base_Americana", "RECUP", "20,5x68", "Recuperación base americana 20,5×68 · RR 56"),
+    ("RR_52_Pata_Generica", "RECUP", "48x68", "Recuperación pata genérica 48×68 · RR 52"),
+    ("ctk-peinazo 48x68 730 fc_PS_JR_exp", "CTK", "48x68", "Peinazo 48×68×730 · Fc PS JR Exp · CTK"),
+    ("CTK_48x68_300_sofa_medula_comoda_peldano_zocalo", "BL", "48x68",
+     "Block sofá 48×68×300 · Médula Cómoda Peldaño Zócalo"),
+    ("CTK_peinazo", "CTK", "48x68", "Peinazo 48×68 · CTK"),
+    ("CTK_48x68_300_Pata", "BLANK", "48x68", "Block pata 48×68×300"),
+])
+def test_nombre_claro(codigo, tipo, escuadria, esperado):
+    assert nombre_claro(codigo, tipo, escuadria) == esperado
+
+
+@pytest.mark.parametrize("codigo,escuadria", [
+    ("Sin nombre", "48x68"), ("", "48x68"), ("   ", "48x68"),
+    ("sin numeros", ""), ("CTK_48x68_730_<raro>", "48x68"),
+    ("123", "48x68"), ("CTK_0x68_730_Pata", "48x68"),
+    ("CTK_48x68_730", "48x68"), ("???", "48x68"),
+])
+def test_nombre_claro_ininterpretable_conserva_codigo(codigo, escuadria):
+    assert nombre_claro(codigo, "CTK", escuadria) == codigo
+
+
+def test_nombre_claro_nulos():
+    assert nombre_claro(None, None, None) == ""
+    assert nombre_claro(float("nan"), None, None) == "nan"
+
+
+def test_nombres_claros_distinguen_colisiones_sin_mutar(produccion):
+    codigos = ["CTK_48x68_730_FLEJES", "CTK_48x68_730_FLEJE", "CTK_48x68_730_PATA"]
+    df = pd.DataFrame([dict(produccion.iloc[0], nombre=n, tipo="CTK") for n in codigos])
+    informacion = informacion_productos(df)
+    original = informacion.copy(deep=True)
+    nombres = nombres_claros(informacion, "48x68")
+    for codigo in codigos[:2]:
+        assert nombres[codigo] == f"Fleje 48×68×730 · CTK · {codigo}"
+    assert nombres[codigos[2]] == "Pata 48×68×730 · CTK"
+    pd.testing.assert_frame_equal(informacion, original)
+    assert nombres_claros(informacion.iloc[:0], "48x68") == {}
+
+
+def test_opciones_orden_familia_largo_nominal_y_nombre(produccion):
+    codigos = ["CTK_48x68_900_FLEJES_B", "CTK_48x68_FLEJES", "CTK_48x68_300_FLEJES_Z",
+               "CTK_48x68_300_FLEJES_A", "BL_48x68_990_Mueble"]
+    df = pd.DataFrame([dict(produccion.iloc[0], nombre=n, tipo="CTK", largo_m=100-i,
+                            run_id=i+1) for i, n in enumerate(codigos)])
+    informacion = informacion_productos(df)
+    nombres = nombres_claros(informacion, "48x68")
+    assert opciones_productos(informacion, "48x68", nombres) == [codigos[i] for i in [4, 3, 2, 0, 1]]
+
+
+def test_nombres_solo_cambian_presentacion_del_pedido(produccion):
+    estimacion = calcular_estimacion(produccion, ["BL_puerta", "BL_base", "CTK_peinazo"])
+    original = estimacion.productos.copy(deep=True)
+    pedidos = {"BL_puerta": 1000, "BL_base": 2000}
+    sin_nombres = calcular_pedido(estimacion, pedidos)
+    nombres = nombres_claros(informacion_productos(produccion), "48x68")
+    con_nombres = calcular_pedido(estimacion, pedidos, nombres=nombres)
+    assert (con_nombres.volumen, con_nombres.minimo, con_nombres.maximo, con_nombres.producto_limitante) == (
+        sin_nombres.volumen, sin_nombres.minimo, sin_nombres.maximo, sin_nombres.producto_limitante)
+    assert "Block puerta 48×68" in con_nombres.advertencia
+    assert "BL_puerta" not in con_nombres.advertencia
+    pd.testing.assert_frame_equal(estimacion.productos, original)
+
+
+@pytest.mark.parametrize("nombre,variante", [
+    ("BL_20_5x68_Base_", "BL_20_5x68_Base"),
+    ("BL_20_5x68_Mueble_", "BL_20_5x68_Mueble"),
+    ("BL_20_5x68_Base_medula__", "BL_20_5x68_Base_medula"),
+    ("20_5x68_505_cub_box_", "CTK_20_5x68_505_cub_box"),
+    ("CTK_peinazo_48X68_680_PTA-MURANO", "CTK_peinazo_48x68_680_PTA_MURANO"),
+    *[(f"20_5X68_{largo}_FLEJES_EXP", f"CTK_20_5X68_{largo}_FLEJES_EXP")
+      for largo in (1000, 1300, 1920, 1990)],
+    ("20_5X68X622_MASONITE_CLEAR_", "CTK_20_5X68X622_MASONITE_CLEAR_"),
+    (" _CTK__20_5x68 - FLEJE-- ", "20_5x68_FLEJE"),
+    # Largo pegado a la sección con «x» o separado con «_».
+    ("CTK_Panelexp_20_5x68x1000", "CTK_panelexp_20_5x68_1000"),
+    ("CTK_48x68x2120_prueba", "CTK_48x68_2120_prueba"),
+])
+def test_clave_producto_une_variantes(nombre, variante):
+    assert clave_producto(nombre) == clave_producto(variante)
+    if "20_5" in nombre:
+        assert "20_5" in clave_producto(nombre)
+
+
+@pytest.mark.parametrize("nombre,otro", [
+    ("CTK_20_5X68X889_MASONITE", "CTK_20_5X68X889_MASONITE_NUDOSO"),
+    ("cub_eco_", "cub_eco_2"),
+    ("20_5x68", "205x68"),
+    ("20_5x68", "20x5x68"),
+])
+def test_clave_producto_conserva_productos_distintos(nombre, otro):
+    assert clave_producto(nombre) != clave_producto(otro)
+
+
+@pytest.mark.parametrize("nombre,escuadria,esperado", [
+    ("CTK_peinazo_48x122_730_BARI", "48x68", False),
+    ("CTK_20_5x84_690_Sofa_", "20,5x68", False),
+    ("CTK_20_5x52_420_cub_eco", "20,5x68", False),
+    ("CTK_21x52_814_Sofa", "20,5x68", False),
+    ("CTK_21x68", "20,5x68", True),
+    ("CTK_19x68_920_FC_Comoda", "20,5x68", False),
+    ("CTK_20_5x84_1130_cub_manchester", "20,5x68", False),
+    ("CTK_48X68_610_MUESTRA-IKEA", "48x68", False),
+    ("CTK_48x68x2120_prueba", "48x68", False),
+    ("BL_20_5x68_MuESTRAS", "20,5x68", False),
+    ("CTK_20_5x68_1550_MUESTRA", "20,5x68", False),
+    ("Sin sección", "48x68", True),
+    ("CTK_20_x68_990_fleje_JR", "20,5x68", True),
+    ("CTK_48X68_1000_FLEJES_EXP", "48x68", True),
+    ("CTK_20.5 X 68", "20_5x68", True),
+    ("CTK_20,5x68", "sin sección", True),
+    ("CTK_19.5x69", "20,5x68", True),
+    ("CTK_19.4x68", "20,5x68", False),
+    ("CTK_20.5x69.1", "20,5x68", False),
+    ("CTK_48x122_48x68", "48x68", False),
+])
+def test_producto_para_pedido(nombre, escuadria, esperado):
+    assert producto_para_pedido(nombre, familia_producto(nombre), escuadria) is esperado
+
+
+def test_producto_para_pedido_respeta_familia_sin_marca_en_nombre():
+    assert not producto_para_pedido("Especial", "Muestras y pruebas", "48x68")
 
 
 @pytest.mark.parametrize("nombre,tipo,esperado", [
@@ -87,6 +233,57 @@ def produccion():
     df.loc[df.run_id == 2, "fecha"] = date(2026, 12, 9)
     df.loc[df.run_id == 3, "fecha"] = date(2026, 12, 8)
     return df
+
+
+@pytest.mark.parametrize("variante,elegido,mostrado", [
+    # Gana la variante con más volumen y se muestra sin el «_» final sobrante.
+    ("BL_20_5x68_Base", "BL_20_5x68_Base_", "BL_20_5x68_Base"),
+    ("20_5X68_1000_FLEJES_EXP", "CTK_20_5X68_1000_FLEJES_EXP", "CTK_20_5X68_1000_FLEJES_EXP"),
+])
+def test_base_unifica_variantes_y_suma_mismo_run(produccion, variante, elegido, mostrado):
+    df = pd.DataFrame([
+        dict(produccion.iloc[0], run_id=run, nombre=nombre, tipo="CTK",
+             volumen_nominal_m3=v, volumen_nominal_pct=v/10, cantidad_pcs=v*100, largo_m=v*80)
+        for run, nombre, v in [(1, variante, 1), (1, elegido, 3), (2, variante, 2), (3, elegido, 4)]
+    ])
+    original = df.copy(deep=True)
+    base = base_produccion(df)
+    assert base.producto.tolist() == [mostrado] * 4
+    assert informacion_productos(df).loc[mostrado, "runs"] == 3
+    resultado = calcular_estimacion(df, [variante, elegido])
+    assert resultado.runs == 3 and resultado.runs_usados.buscados.tolist() == [1, 1, 1]
+    producto = resultado.productos.iloc[0]
+    assert producto.producto == mostrado and producto.runs == 3
+    assert producto.m3_por_pieza == pytest.approx(.01)
+    assert producto.largo_mm == pytest.approx(800)
+    assert resultado.totales_por_run.sort_index().porcentaje.tolist() == pytest.approx([40, 20, 40])
+    assert producto.unidades == pytest.approx((100/3)/.01)
+    pd.testing.assert_frame_equal(df, original)
+
+
+@pytest.mark.parametrize("filas,elegido", [
+    ([("CTK_X", 1, 4), ("X", 2, 1), ("X", 3, 1)], "CTK_X"),
+    ([("CTK_X", 1, 2), ("X", 2, 1), ("X", 3, 1)], "X"),
+    ([("x_", 1, 2), ("X", 2, 2)], "X"),
+    ([("CTK_X", 1, 1), ("CTK_X", 1, 1), ("X", 2, 1), ("X", 3, 1)], "X"),
+])
+def test_variante_presentada_desempata_por_runs_y_nombre(produccion, filas, elegido):
+    df = pd.DataFrame([dict(produccion.iloc[0], nombre=n, run_id=r, volumen_nominal_m3=v)
+                       for n, r, v in filas])
+    assert set(base_produccion(df).producto) == {elegido}
+    assert set(base_produccion(df.iloc[::-1]).producto) == {elegido}
+
+
+def test_productos_ocultos_conservan_aporte_al_calculo(produccion):
+    nombres = ["CTK_48x68_1000_FLEJES_EXP", "CTK_48x68_MUESTRA", "CTK_48x122_peinazo", "BL_48x122_Base"]
+    df = pd.DataFrame([dict(produccion.iloc[0], nombre=n, tipo="CTK", volumen_nominal_pct=.1)
+                       for n in nombres])
+    resultado = calcular_estimacion(df, [nombres[0]])
+    assert resultado.fuera_programa["productos"] == 2
+    assert resultado.fuera_programa["porcentaje"] == pytest.approx(20)
+    assert resultado.productos.set_index("producto").loc[nombres[0], "porcentaje"] == pytest.approx(30)
+    assert resultado.sale_ademas["porcentaje"] == pytest.approx(10)
+    assert resultado.porcentaje == pytest.approx(40)
 
 
 def test_programas_unifican_suman_y_no_mutan(produccion):
@@ -310,6 +507,37 @@ def abrir_pagina():
     return AppTest.from_file(str(ROOT / "app_pages/estimacion.py"), default_timeout=20).run()
 
 
+@pytest.mark.parametrize("escuadria,dimension", [("48x68", "48x68"), ("20,5x68", "20_5x68")])
+def test_pagina_selector_unifica_y_oculta_sin_perder_runs(pagina_simulada, escuadria, dimension):
+    base, fleje = f"BL_{dimension}_Base_", f"CTK_{dimension}_1000_FLEJES_EXP"
+    pares = [(base.removesuffix("_"), base), (fleje.removeprefix("CTK_"), fleje)]
+    filas = [
+        dict(pagina_simulada.datos.iloc[0], escuadria=escuadria, run_id=run, nombre=n, tipo="CTK",
+             volumen_nominal_m3=v, volumen_nominal_pct=.1)
+        for a, b in pares for run, n, v in [(1, a, 1), (1, b, 3), (2, a, 1), (3, b, 3)]
+    ]
+    ocultos = (["CTK_peinazo_48x122_730_BARI", "CTK_48X68_610_MUESTRA-IKEA", "CTK_48x68x2120_prueba"]
+               if escuadria == "48x68" else
+               ["CTK_20_5x84_690_Sofa_", "CTK_20_5x52_420_cub_eco", "CTK_21x52_814_Sofa",
+                "CTK_19x68_920_FC_Comoda", "CTK_20_5x84_1130_cub_manchester",
+                "BL_20_5x68_MuESTRAS", "CTK_20_5x68_1550_MUESTRA"])
+    filas += [dict(filas[0], nombre=n, volumen_nominal_m3=.1, volumen_nominal_pct=.01) for n in ocultos]
+    pagina_simulada.datos = pd.DataFrame(filas)
+    app = abrir_pagina()
+    assert not app.exception, [e.message for e in app.exception]
+    mostrado = base.removesuffix("_")  # sin el «_» final sobrante
+    medida = "48×68" if escuadria == "48x68" else "20,5×68"
+    assert app.selectbox(key="estim-agregar").options == [
+        f"Block base {medida} · CTK · 3 RUN",
+        f"Fleje {medida}×1.000 · EXP · CTK · 3 RUN"]
+    elegir_productos(app, [mostrado, fleje])
+    app.number_input(key="estim-volumen").set_value(100.).run()
+    assert not app.exception, [e.message for e in app.exception]
+    esperado = (80 + len(ocultos)) / 3
+    total = next(f for f in filas_tabla_productos(app) if f[0] == "Total producto")
+    assert total[-3:-1] == [f"{esperado:.1f}".replace(".", ",")] * 2
+
+
 def html_app(app):
     return "\n".join(e.proto.body for e in app.get("html"))
 
@@ -385,8 +613,8 @@ def test_pagina_tarjetas_y_tablas(pagina_simulada):
     assert "Vacío: se calcula el volumen que necesita el pedido." in [c.value for c in app.caption]
     selector = app.selectbox(key="estim-agregar")
     assert selector.label == "Agregar producto" and selector.value is None
-    assert selector.options == ["BL_base · Block base · 2 RUN", "BL_puerta · Block puerta · 2 RUN",
-                                "CTK_peinazo · Peinazo · 2 RUN"]
+    assert selector.options == ["Block base 48×68 · 2 RUN", "Block puerta 48×68 · 2 RUN",
+                                "Peinazo 48×68 · CTK · 2 RUN"]
     assert selector.proto.placeholder == "Buscar producto para agregar…"
     assert not app.info and not app.get("download_button")
     elegir_productos(app, ["BL_puerta", "CTK_peinazo"])
@@ -398,13 +626,68 @@ def test_pagina_tarjetas_y_tablas(pagina_simulada):
     assert all(m.options == ["Unid.", "m³"] and m.value == "Unid." for m in app.button_group)
     comprobar_estimacion_simplificada(app)
     html = html_app(app)
-    assert "lo define BL_puerta; rango habitual 40,0–40,0 m³" in html
+    assert "lo define Block puerta 48×68; rango habitual 40,0–40,0 m³" in html
+    assert '<strong>Block puerta 48×68</strong><span class="estim-pedido-codigo">BL_puerta</span>' in html
+    assert '<strong>Peinazo 48×68 · CTK</strong><span class="estim-pedido-codigo">CTK_peinazo</span>' in html
+    assert '<span title="BL_puerta">Block puerta 48×68</span>' in html
     assert filas_tabla_productos(app)[0] == ["Producto", "Largo (mm)", "Pedido", "Saldrían (unid.)", "Rango (unid.)", "Saldrían (m³)", "Rendimiento (%)"]
     assert filas_tabla_productos(app)[2][2:4] == ["1.000 unid.", "1.200"]
     consultas = len(pagina_simulada.llamadas)
     app.number_input(key="estim-volumen").set_value(200.).run()
     assert not app.exception and "160,0" in html_app(app) and "40,0" in html_app(app)
     assert len(pagina_simulada.llamadas) == consultas
+
+
+def test_selector_nombres_orden_y_claves_internas(pagina_simulada):
+    codigos = ["CTK_48x68_900_FLEJES_EXP", "CTK_48x68_FLEJES_EXP",
+               "CTK_48x68_300_FLEJES_Z", "CTK_48x68_300_FLEJES_A", "BL_48x68_990_Mueble"]
+    pagina_simulada.datos = pd.DataFrame([
+        dict(pagina_simulada.datos.iloc[0], nombre=n, tipo="CTK", run_id=i+1,
+             largo_m=100-i, volumen_nominal_pct=.1)
+        for i, n in enumerate(codigos)
+    ])
+    app = abrir_pagina()
+    assert not app.exception, [e.message for e in app.exception]
+    assert app.selectbox(key="estim-agregar").options == [
+        "Block mueble 48×68×990 · CTK · 1 RUN",
+        "Fleje 48×68×300 · A · CTK · 1 RUN",
+        "Fleje 48×68×300 · Z · CTK · 1 RUN",
+        "Fleje 48×68×900 · EXP · CTK · 1 RUN",
+        "Fleje 48×68 · EXP · CTK · 1 RUN",
+    ]
+    elegir_productos(app, [codigos[0]])
+    assert app.session_state["estim-pedido"] == [codigos[0]]
+    assert app.number_input(key=f"estim-cantidad-48x68-{codigos[0]}-unid").value == 1000
+    assert "lo define Fleje 48×68×900 · EXP · CTK" in html_app(app)
+
+
+def test_tooltip_y_codigo_del_pedido_escapados(pagina_simulada):
+    codigo = 'CTK_48x68_730_Pata_"<x>&'
+    pagina_simulada.datos = pagina_simulada.datos.iloc[:1].assign(nombre=codigo, tipo="CTK")
+    app = abrir_pagina()
+    elegir_productos(app, [codigo])
+    assert not app.exception, [e.message for e in app.exception]
+    html = html_app(app)
+    escapado = 'CTK_48x68_730_Pata_&quot;&lt;x&gt;&amp;'
+    assert f'<span title="{escapado}">{escapado}</span>' in html
+    assert f'<strong>{escapado}</strong><span class="estim-pedido-codigo">{escapado}</span>' in html
+    assert '<x>' not in html
+
+
+def test_colisiones_se_mantienen_al_elegir_y_quitar(pagina_simulada):
+    codigos = ["CTK_48x68_730_FLEJES", "CTK_48x68_730_FLEJE"]
+    pagina_simulada.datos = pd.DataFrame([
+        dict(pagina_simulada.datos.iloc[0], nombre=codigo, tipo="CTK", volumen_nominal_pct=.2)
+        for codigo in codigos])
+    app = abrir_pagina()
+    for opcion in app.selectbox(key="estim-agregar").options:
+        assert opcion.startswith("Fleje 48×68×730 · CTK · CTK_")
+    elegir_productos(app, codigos)
+    html = html_app(app)
+    for codigo in codigos:
+        assert f'<strong>Fleje 48×68×730 · CTK · {codigo}</strong>' in html
+    elegir_productos(app, codigos[:1])
+    assert f'<strong>Fleje 48×68×730 · CTK · {codigos[0]}</strong>' in html_app(app)
 
 
 @pytest.mark.parametrize("volumen,estado,nota,detalle", [
@@ -424,7 +707,7 @@ def test_pedido_con_ingreso_compara_tarjetas_y_estado(pagina_simulada, volumen, 
     assert nota in html and f'<span class="badge {estado}">{detalle}</span>' in html
     filas = filas_tabla_productos(app)
     assert filas[0][-1] == "Estado" and all(len(f) == 8 for f in filas)
-    assert filas[1][0] == "BL_puerta define el volumen" and filas[1][-1] == detalle
+    assert filas[1][0] == "Block puerta 48×68 define el volumen" and filas[1][-1] == detalle
     assert filas[-2][-1] == filas[-1][-1] == "—"
 
 
@@ -553,15 +836,15 @@ def test_conversion_sin_volumen_por_pieza_usa_iniciales(pagina_simulada):
     assert filas_tabla_productos(app)[1][-1] == "—"
 
 
-def test_detalle_del_producto_usa_historial_de_la_escuadria(pagina_simulada):
+def test_detalle_del_producto_muestra_nombre_y_codigo(pagina_simulada):
     df = pagina_simulada.datos
     df["largo_m"] = [100., 125., 58., 300., 4., 5., 58., 9999.]
     app = abrir_pagina()
     elegir_productos(app, ["BL_puerta", "CTK_peinazo"])
     assert not app.exception
     html = html_app(app)
-    assert '<strong>BL_puerta</strong><span>Block puerta · 2.000 mm</span>' in html
-    assert '<strong>CTK_peinazo</strong><span>Peinazo · 580 mm</span>' in html
+    assert '<strong>Block puerta 48×68</strong><span class="estim-pedido-codigo">BL_puerta</span>' in html
+    assert '<strong>Peinazo 48×68 · CTK</strong><span class="estim-pedido-codigo">CTK_peinazo</span>' in html
 
 
 def test_informacion_productos_mediana_ausencias_y_no_muta(produccion):
@@ -627,7 +910,7 @@ def test_pagina_sale_ademas_y_explicacion_del_reparto(pagina_simulada, con_pedid
         solo_volumen(app, ["BL_puerta"])
     assert not app.exception
     filas = filas_tabla_productos(app)
-    assert [f[0] for f in filas[2:]] == ["Sale además", "BL_base", "Total producto", "Pérdida"]
+    assert [f[0] for f in filas[2:]] == ["Sale además", "Block base 48×68", "Total producto", "Pérdida"]
     columnas = 7 if con_pedido else 6
     assert all(len(fila) == columnas for fila in filas)
     assert filas[2][1:-2] == ["—"] * (columnas - 3)
@@ -708,10 +991,10 @@ def test_rendimiento_tarjetas_titulo_y_todas_las_filas(pagina_simulada, cuatro_r
         cabeceras.append("Estado")
     assert filas[0] == cabeceras
     assert all(len(fila) == len(cabeceras) for fila in filas)
-    esperados = {"BL_puerta_a": 20 if runs == 3 else 35,
-                 "BL_puerta_b": 30 if runs == 3 else 25,
+    esperados = {"Block puerta 48×68 · A": 20 if runs == 3 else 35,
+                 "Block puerta 48×68 · B": 30 if runs == 3 else 25,
                  "Block puerta": 50 if runs == 3 else 60,
-                 "Sale además": 5, "Recuperado": 5,
+                 "Sale además": 5, "Recuperación recuperado 48×68": 5,
                  "Total producto": total, "Pérdida": 100 - total}
     assert len(filas) == len(esperados) + 1
     for fila in filas[1:]:
@@ -996,8 +1279,8 @@ def test_tabla_simple_sin_subtotales_y_total_sin_piezas(pagina_simulada):
     solo_volumen(app, ["BL_puerta", "CTK_peinazo"])
     filas = filas_tabla_productos(app)
     assert filas[0] == ["Producto", "Largo (mm)", "Saldrían (unid.)", "Rango (unid.)", "Saldrían (m³)", "Rendimiento (%)"]
-    assert filas[1] == ["BL_puerta", "—", "2.500", "2.500–2.500", "50,0", "50,0"]
-    assert filas[2] == ["CTK_peinazo", "—", "3.000", "3.000–3.000", "30,0", "30,0"]
+    assert filas[1] == ["Block puerta 48×68", "—", "2.500", "2.500–2.500", "50,0", "50,0"]
+    assert filas[2] == ["Peinazo 48×68 · CTK", "—", "3.000", "3.000–3.000", "30,0", "30,0"]
     assert filas[-2] == ["Total producto", "—", "—", "—", "80,0", "80,0"]
     assert filas[-1] == ["Pérdida", "—", "—", "—", "20,0", "20,0"]
     assert len(filas) == 5
@@ -1018,15 +1301,15 @@ def test_tabla_subtotal_orden_percentiles_y_tarjetas(pagina_simulada, cuatro_run
     columnas = 7 if con_pedido else 6
     assert all(len(fila) == columnas for fila in filas)
     comprobar_estimacion_simplificada(app)
-    orden = ["BL_puerta_b", "BL_puerta_a"] if runs == 3 else ["BL_puerta_a", "BL_puerta_b"]
+    orden = ["Block puerta 48×68 · B", "Block puerta 48×68 · A"] if runs == 3 else ["Block puerta 48×68 · A", "Block puerta 48×68 · B"]
     assert [f[0].removesuffix(" define el volumen") for f in filas[1:]] == ["Block puerta", *orden, "Total producto", "Pérdida"]
     if con_pedido:
-        assert "BL_puerta_a define el volumen" in [f[0] for f in filas[1:]]
+        assert "Block puerta 48×68 · A define el volumen" in [f[0] for f in filas[1:]]
     assert html_app(app).count('padding-left:24px') == 2
     por_nombre = {f[0].removesuffix(" define el volumen"): f for f in filas[1:]}
-    assert por_nombre["BL_puerta_a"][1] == "2.500"
-    assert por_nombre["BL_puerta_b"][1] == "1.000"
-    assert por_nombre["BL_puerta_a"][-3] == ("1.000–3.000" if runs == 3 else "1.750–4.250")
+    assert por_nombre["Block puerta 48×68 · A"][1] == "2.500"
+    assert por_nombre["Block puerta 48×68 · B"][1] == "1.000"
+    assert por_nombre["Block puerta 48×68 · A"][-3] == ("1.000–3.000" if runs == 3 else "1.750–4.250")
     assert por_nombre["Block puerta"][-3] == ("3.000–4.000" if runs == 3 else "3.375–5.125")
     assert por_nombre["Total producto"][1:-2] == ["—"] * (columnas - 3)
     assert "rango habitual 50,0–50,0 m³" in html_app(app) if runs == 3 else "rango habitual 50,0–60,0 m³" in html_app(app)
@@ -1037,11 +1320,11 @@ def test_pagina_pedido_cantidades_ceros_y_cambio_productos(pagina_simulada):
     app = abrir_pagina()
     elegir_productos(app, ["BL_puerta", "CTK_peinazo"])
     app.number_input(key="estim-cantidad-48x68-CTK_peinazo-unid").set_value(6000).run()
-    assert not app.exception and "lo define CTK_peinazo; rango habitual 200,0–200,0 m³" in html_app(app)
+    assert not app.exception and "lo define Peinazo 48×68 · CTK; rango habitual 200,0–200,0 m³" in html_app(app)
     filas = filas_tabla_productos(app)
     assert "define el volumen" in filas[2][0] and "define el volumen" not in filas[1][0]
     app.number_input(key="estim-cantidad-48x68-CTK_peinazo-unid").set_value(0).run()
-    assert not app.exception and "lo define BL_puerta" in html_app(app)
+    assert not app.exception and "lo define Block puerta 48×68" in html_app(app)
     assert filas_tabla_productos(app)[2][2] == "—"
     app.number_input(key="estim-cantidad-48x68-BL_puerta-unid").set_value(0).run()
     assert not app.exception and app.info[0].value == "Ingrese el volumen de ingreso o la cantidad de al menos un producto."
@@ -1056,7 +1339,7 @@ def test_pagina_pedido_advertencias_parcial_y_sin_datos(pagina_simulada):
     assert not app.exception and "Ingreso necesario para el pedido" in html_app(app)
     avisos = [w.value for w in app.warning]
     assert avisos[0] == "Ningún RUN tuvo todos los productos elegidos: se usaron 3 RUN que tuvieron al menos la mitad."
-    assert "BL_puerta no salió en todos los RUN usados: el volumen puede ser mayor." in avisos
+    assert "Block puerta 48×68 no salió en todos los RUN usados: el volumen puede ser mayor." in avisos
     assert "; puede ser mayor" in html_app(app)
     comprobar_estimacion_simplificada(app)
     df = pagina_simulada.datos
@@ -1065,10 +1348,10 @@ def test_pagina_pedido_advertencias_parcial_y_sin_datos(pagina_simulada):
     app = abrir_pagina()
     elegir_productos(app, ["BL_puerta", "BL_base"])
     assert not app.exception
-    assert "No hay datos de BL_base en los RUN usados: el volumen no lo considera." in [w.value for w in app.warning]
+    assert "No hay datos de Block base 48×68 en los RUN usados: el volumen no lo considera." in [w.value for w in app.warning]
     assert "Ingreso necesario para el pedido" in html_app(app)
     elegir_productos(app, ["BL_base"])
-    assert not app.exception and "No hay datos de BL_base" in app.warning[0].value
+    assert not app.exception and "No hay datos de Block base 48×68" in app.warning[0].value
     assert "Ingreso necesario para el pedido" not in html_app(app) and not app.get("download_button")
 
 
@@ -1086,5 +1369,5 @@ def test_pedido_familia_subtotal_sin_marca_y_entradas_en_filas(pagina_simulada):
     assert len(columnas) == 4 and all(len(c.number_input) == 1 for c in columnas)
     filas = filas_tabla_productos(app)
     assert filas[1][0] == "Base" and filas[1][2] == "—"
-    assert filas[2][0] == "Base define el volumen"
+    assert filas[2][0] == "Base 48×68 · CTK define el volumen"
     assert html_app(app).count('class="estimacion-limitante"') == 1

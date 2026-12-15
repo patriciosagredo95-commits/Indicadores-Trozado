@@ -121,7 +121,7 @@ html,body,[data-testid="stAppViewContainer"],.stApp {background:var(--plane);col
 .st-key-estim-pedido-cabecera .estim-pedido-cantidad {text-align:right}
 .st-key-estim-pedido-panel .estim-pedido-producto {display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere}
 .st-key-estim-pedido-panel .estim-pedido-producto strong {font-family:var(--f-body);font-size:14px;font-weight:600;line-height:1.4}
-.st-key-estim-pedido-panel .estim-pedido-producto span {font-size:12px;line-height:1.4;color:var(--gerencia-muted)}
+.st-key-estim-pedido-panel .estim-pedido-producto .estim-pedido-codigo {font-size:12px;line-height:1.4;color:var(--gerencia-muted)}
 .st-key-estim-pedido-panel [data-testid="stNumberInput"] {max-width:180px;margin-left:auto}
 .st-key-estim-pedido-panel [data-testid="stNumberInput"] input {text-align:right}
 .st-key-estim-pedido-panel [data-testid="stButton"] button {min-height:32px;min-width:28px;padding:4px;border:0;background:transparent;color:var(--gerencia-muted)}

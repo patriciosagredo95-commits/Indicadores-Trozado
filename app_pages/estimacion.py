@@ -9,7 +9,7 @@ import streamlit as st
 from scanner_app.dashboard.charts import TURNOS
 from scanner_app.dashboard.estimacion import (
     base_produccion, calcular_estimacion, calcular_pedido,
-    informacion_productos, limites_habituales,
+    informacion_productos, limites_habituales, nombres_claros, opciones_productos,
 )
 from scanner_app.dashboard.rendimiento import orden_escuadria
 from scanner_app.dashboard.ui import encabezado, numero, redondear, seccion, tabla, tarjetas
@@ -84,8 +84,9 @@ def cambiar_medida(escuadria, producto, anterior, por_pieza):
         st.session_state[f"{prefijo}-unid"] = int(redondear(m3 / por_pieza)) if disponible else 1000
 
 
-def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_ingreso=False):
+def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_ingreso=False, nombres=None):
     medidas = medidas or {}
+    nombres = nombres or {}
     encabezados = ["Producto", "Largo (mm)"]
     if pedidos is not None:
         encabezados.append("Pedido")
@@ -96,7 +97,10 @@ def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_
     filas = []
 
     def fila(nombre, datos, *, subtotal=False, producto=False, resumen=False):
-        nombre_html = escape(str(nombre))
+        es_producto = not subtotal and not resumen
+        nombre_html = escape(str(nombres.get(nombre, nombre) if es_producto else nombre))
+        if es_producto:
+            nombre_html = f'<span title="{escape(str(nombre), quote=True)}">{nombre_html}</span>'
         if nombre == limitante and getattr(datos, "en_programa", False):
             nombre_html += ' <span class="estimacion-limitante">define el volumen</span>'
         if producto:
@@ -150,14 +154,14 @@ def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_
             + '</tr></thead><tbody>' + ''.join(filas) + '</tbody></table></div>')
 
 
-def tabla_runs(runs):
+def tabla_runs(runs, nombres):
     filas = []
     for run in runs.itertuples(index=False):
         filas.append({"RUN": numero(run.run_numero), "Fecha": fecha_texto(run.fecha),
                       "Turno": turno_texto(run.turno),
                       "Productos buscados": runs_texto(run.comunes, run.buscados),
                       "Programa parecido": f"{decimal(run.parecido * 100)} %",
-                      "Productos": " · ".join(sorted(run.productos)),
+                      "Productos": " · ".join(sorted(nombres.get(p, p) for p in run.productos)),
                       "Rendimiento (%)": decimal(run.rendimiento)})
     tabla(pd.DataFrame(filas), completa=True, clase="tabla-estimacion tabla-estimacion-runs")
 
@@ -189,7 +193,8 @@ if datos.empty:
     st.stop()
 informacion = informacion_productos(datos)
 frecuencias = informacion["runs"]
-opciones = sorted(frecuencias.index, key=lambda p: (-frecuencias.loc[p], p))
+nombres = nombres_claros(informacion, escuadria)
+opciones = opciones_productos(informacion, escuadria, nombres)
 if st.session_state.get("estim-contexto") != escuadria:
     anterior = st.session_state.get("estim-contexto")
     for producto in st.session_state.get("estim-pedido", []):
@@ -213,10 +218,7 @@ with seccion("Pedido"):
         else:
             st.caption("Agregue los productos del pedido y las cantidades que necesita.")
         for indice, nombre in enumerate(programa):
-            producto = informacion.loc[nombre]
-            detalle = [producto.familia]
-            if pd.notna(producto.largo_mm):
-                detalle.append(f"{numero(producto.largo_mm)} mm")
+            claro = nombres[nombre]
             clave_medida = f"estim-medida-{escuadria}-{nombre}"
             medida = st.session_state.get(clave_medida) or "Unid."
             prefijo = f"estim-cantidad-{escuadria}-{nombre}"
@@ -228,21 +230,21 @@ with seccion("Pedido"):
             with st.container(key=f"estim-pedido-fila-{indice}"):
                 columnas = st.columns(anchos, vertical_alignment="center")
                 with columnas[0]:
-                    st.html(f'<div class="estim-pedido-producto"><strong>{escape(nombre)}</strong>'
-                            f'<span>{escape(" · ".join(detalle))}</span></div>')
+                    st.html(f'<div class="estim-pedido-producto"><strong>{escape(claro)}</strong>'
+                            f'<span class="estim-pedido-codigo">{escape(nombre)}</span></div>')
                 with columnas[1]:
                     if medida == "m³":
                         pedidos[nombre] = st.number_input(
-                            f"Cantidad de {nombre} (m³)", min_value=0.0, value=1.0, step=0.5,
+                            f"Cantidad de {claro} (m³)", min_value=0.0, value=1.0, step=0.5,
                             format="%.1f", label_visibility="collapsed", key=f"{prefijo}-m3")
                     else:
                         pedidos[nombre] = st.number_input(
-                            f"Cantidad de {nombre} (unidades)", min_value=0, value=1000, step=500,
+                            f"Cantidad de {claro} (unidades)", min_value=0, value=1000, step=500,
                             label_visibility="collapsed", key=f"{prefijo}-unid",
                             help="Con cantidad 0 el producto igual se programa, pero no define el volumen." if indice == 0 else None)
                 with columnas[2]:
                     medidas[nombre] = st.segmented_control(
-                        f"Medida de {nombre}", ["Unid.", "m³"], default="Unid.", selection_mode="single",
+                        f"Medida de {claro}", ["Unid.", "m³"], default="Unid.", selection_mode="single",
                         label_visibility="collapsed", key=clave_medida, on_change=cambiar_medida,
                         args=(escuadria, nombre, medida, por_pieza.get(nombre, float("nan")))) or "Unid."
                 with columnas[-1]:
@@ -253,7 +255,7 @@ with seccion("Pedido"):
         if disponibles:
             st.selectbox("Agregar producto", disponibles, index=None, key="estim-agregar",
                          placeholder="Buscar producto para agregar…", on_change=agregar_producto,
-                         format_func=lambda p: f"{p} · {informacion.loc[p, 'familia']} · {numero(frecuencias.loc[p])} RUN")
+                         format_func=lambda p: f"{nombres[p]} · {numero(frecuencias.loc[p])} RUN")
         if programa:
             resumen = [f"{numero(len(programa))} {'producto' if len(programa) == 1 else 'productos'}"]
             unidades = sum(c for p, c in pedidos.items() if medidas[p] == "Unid.")
@@ -274,13 +276,13 @@ if volumen_ingreso is None and not con_cantidades:
 if not estimacion.runs:
     st.warning("Ningún RUN de esta escuadría tuvo al menos la mitad de los productos elegidos.")
     with seccion("RUN más cercanos"):
-        tabla_runs(estimacion.runs_cercanos)
+        tabla_runs(estimacion.runs_cercanos, nombres)
     st.stop()
 
 if estimacion.parcial:
     st.warning(f"Ningún RUN tuvo todos los productos elegidos: se usaron {estimacion.runs} RUN que tuvieron al menos la mitad.")
 
-necesario = calcular_pedido(estimacion, pedidos, medidas) if con_cantidades else None
+necesario = calcular_pedido(estimacion, pedidos, medidas, nombres=nombres) if con_cantidades else None
 if necesario:
     for advertencia in necesario.advertencia.splitlines():
         st.warning(advertencia)
@@ -295,7 +297,7 @@ if volumen_ingreso is not None:
 if necesario:
     nota, estado = "Sin datos para calcular el volumen del pedido.", "neutral"
     if necesario.volumen is not None:
-        nota = f"lo define {necesario.producto_limitante}"
+        nota = f"lo define {nombres[necesario.producto_limitante]}"
         if necesario.maximo is not None:
             nota += f"; rango habitual {rango(necesario.minimo, necesario.maximo)} m³"
         else:
@@ -323,4 +325,4 @@ tarjetas(items)
 with seccion(f"Lo que sale con {decimal(volumen)} m³ de ingreso"):
     tabla_productos(estimacion, pedidos if con_cantidades else None,
                     necesario.producto_limitante if necesario else None, medidas,
-                    con_ingreso=volumen_ingreso is not None)
+                    con_ingreso=volumen_ingreso is not None, nombres=nombres)
