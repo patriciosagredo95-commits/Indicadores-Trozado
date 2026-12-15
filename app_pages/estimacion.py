@@ -95,6 +95,7 @@ def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_
     if con_estado:
         encabezados.append("Estado")
     filas = []
+    vacio = '<span class="estimacion-vacio">—</span>'
 
     def fila(nombre, datos, *, subtotal=False, producto=False, resumen=False):
         es_producto = not subtotal and not resumen
@@ -124,9 +125,16 @@ def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_
                                                        else f"▼ Faltan {numero(falta)} unid.")
                     estado = f'<span class="badge {"good" if cumple else "crit"}">{escape(texto)}</span>'
                 valores.append(estado)
-        if subtotal:
-            valores = [f"<strong>{valor}</strong>" for valor in valores]
-        return '<tr>' + ''.join(f'<td>{valor}</td>' for valor in valores) + '</tr>'
+        valores = [vacio if valor == "—" else f"<strong>{valor}</strong>" if subtotal else valor for valor in valores]
+        if nombre == "Total producto" and resumen:
+            clase_fila = "estimacion-total"
+        elif subtotal:
+            clase_fila = "estimacion-grupo"
+        elif resumen:
+            clase_fila = "estimacion-perdida"
+        else:
+            clase_fila = "estimacion-buscado" if datos.en_programa else "estimacion-adicional"
+        return f'<tr class="{clase_fila}">' + ''.join(f'<td>{valor}</td>' for valor in valores) + '</tr>'
 
     # Primero los buscados, con subtotales de familia; luego los subproductos.
     programados = estimacion.productos.loc[estimacion.productos.en_programa.astype(bool)]
@@ -150,7 +158,7 @@ def tabla_productos(estimacion, pedidos=None, limitante=None, medidas=None, con_
     if con_estado:
         clase += " tabla-estimacion-estado"
     st.html(f'<div class="table-wrap table-wrap-completa tabla-estimacion{clase}" tabindex="0" role="region" aria-label="Estimación por producto">'
-            '<table><thead><tr>' + ''.join(f'<th>{escape(v)}</th>' for v in encabezados)
+            '<table><thead><tr>' + ''.join(f'<th>{escape(v).replace("(", "<small>(").replace(")", ")</small>")}</th>' for v in encabezados)
             + '</tr></thead><tbody>' + ''.join(filas) + '</tbody></table></div>')
 
 

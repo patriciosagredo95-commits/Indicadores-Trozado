@@ -899,7 +899,7 @@ def test_escape_decimales_pequenos_y_unidades_sin_datos(pagina_simulada):
     assert not app.exception
     html = html_app(app)
     assert '<img src=x>' not in html and '&lt;img src=x&gt; &amp; &quot;Especial&quot;' in html
-    assert "&lt;0,1" in html and "<td>—</td>" in html
+    assert "&lt;0,1" in html and '<td><span class="estimacion-vacio">—</span></td>' in html
 
 
 @pytest.mark.parametrize("con_pedido", [True, False])
@@ -948,7 +948,7 @@ def cuatro_runs(produccion):
 def filas_tabla_productos(app):
     html = html_app(app).split('aria-label="Estimación por producto">')[1].split('</table>')[0]
     return [[unescape(re.sub(r"<[^>]*>", "", celda)) for celda in re.findall(r"<t[dh]>(.*?)</t[dh]>", fila)]
-            for fila in re.findall(r"<tr>(.*?)</tr>", html)]
+            for fila in re.findall(r"<tr[^>]*>(.*?)</tr>", html)]
 
 
 @pytest.mark.parametrize("modo", ["sin_ingreso", "con_ingreso", "sin_cantidades"])

@@ -116,6 +116,30 @@ def orden_escuadria(escuadria) -> tuple:
     return (int(espesor > _ESPESOR_DELGADO_MAX_MM), -espesor, -ancho, "")
 
 
+ASIGNACIONES = (
+    ASIGNACION_PRODUCTO_PRINCIPAL,
+    ASIGNACION_CO_PRODUCTO_PRINCIPAL,
+    ASIGNACION_CO_PRODUCTO_SECUNDARIO,
+    ASIGNACION_RECUPERACION,
+)
+
+
+def rendimiento_por_asignacion(df: pd.DataFrame) -> pd.Series:
+    """Rendimiento de cada asignación con el método del total (promedio por RUN,
+    los RUN sin esa asignación cuentan 0): juntas suman el rendimiento total."""
+    return pd.Series({a: promedio_por_lote(df, filtro_col="asignacion", filtro_val=a) for a in ASIGNACIONES},
+                     dtype=float)
+
+
+def producto_y_recuperacion(df: pd.DataFrame) -> dict[str, float]:
+    """Rendimiento a producto (principal y co-productos juntos) y a recuperación.
+    Los productos se suman porque uno mismo puede cambiar de asignación entre RUN
+    (la asignación depende del mix de cada RUN)."""
+    rendimientos = rendimiento_por_asignacion(df)
+    return {"producto": float(rendimientos.drop(ASIGNACION_RECUPERACION).sum()),
+            "recuperación": float(rendimientos[ASIGNACION_RECUPERACION])}
+
+
 def indice_rendimiento_por_escuadria(df: pd.DataFrame) -> pd.DataFrame:
     """Índice de Rendimiento (promedio_por_lote) de cada escuadria presente en
     `df`, una fila por escuadria, en el orden del reporte (orden_escuadria)."""

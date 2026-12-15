@@ -118,31 +118,6 @@ def tarjetas(items):
             "".join(kpi(**item) for item in items) + '</section>')
 
 
-def composicion_rendimiento(items):
-    """Barra sobre 100 %, con valores y variaciones en una leyenda neutra."""
-    total = sum(max(0, item["valor"]) for item in items if pd.notna(item["valor"]))
-    escala = max(100.0, total)
-    segmentos, leyenda = [], []
-    for item in items:
-        nombre = escape(str(item["nombre"]))
-        color = item["color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", item["color"]) else "#9aa7ab"
-        valor = item["valor"]
-        disponible = pd.notna(valor)
-        texto = f"{numero(valor)} %" if disponible else "Sin datos"
-        cambio = delta(valor, item.get("anterior"), "pp") if disponible else None
-        if disponible and valor > 0:
-            segmentos.append(
-                f'<span class="composicion-segmento" style="width:{valor / escala * 100:.6f}%;background:{color}" '
-                f'title="{nombre}: {escape(texto)}"></span>')
-        leyenda.append(
-            f'<li><span class="composicion-color" style="background:{color}" aria-hidden="true"></span>'
-            f'<span>{nombre} <strong>{escape(texto)}</strong>'
-            f'{" · " + escape(cambio) if cambio else ""}</span></li>')
-    st.html('<div class="composicion" role="group" aria-label="Composición del rendimiento">'
-            '<div class="composicion-barra" aria-hidden="true">' + "".join(segmentos) + '</div>'
-            '<ul class="composicion-leyenda">' + "".join(leyenda) + '</ul></div>')
-
-
 def pildora(texto, estado="neutral"):
     estado = estado if estado in {"neutral", "good", "warn", "crit"} else "neutral"
     st.html(f'<span class="badge {estado}"><span aria-hidden="true">●</span> {escape(texto)}</span>')
@@ -228,12 +203,21 @@ def tabla_escuadrias(datos):
                 clase = "diferencia-negativa" if estado == "Bajo meta" else "diferencia-positiva" if str(valor).startswith("+") else ""
                 if clase:
                     texto = f'<span class="{clase}">{texto}</span>'
+            elif campo == "Causa":
+                # Lista de (texto, valor): una línea por parte; «—» si no aplica.
+                if isinstance(valor, list):
+                    texto = '<span class="causa">' + "".join(
+                        f'<span>{escape(t)}{f" <strong>{escape(v)}</strong>" if v else ""}</span>' for t, v in valor) + '</span>'
+                else:
+                    texto = f'<span class="sin-causa">{texto}</span>'
             celdas.append(f'<td>{texto}</td>')
         clase = ' class="escuadria-bajo-meta"' if estado == "Bajo meta" else ""
         filas.append(f'<tr{clase}>' + "".join(celdas) + '</tr>')
+    # La unidad del encabezado va en una segunda línea, más chica.
+    encabezados = [re.sub(r" (\(.*\))$", r"<small>\1</small>", escape(str(c))) for c in datos.columns]
     st.html(f'<div class="escuadrias-periodo"><p class="escuadrias-resumen {tono}">{icono} {escape(resumen)}</p>'
             '<div class="table-wrap table-wrap-completa tabla-escuadrias" tabindex="0" role="region" aria-label="Escuadrías del período">'
-            '<table><thead><tr>' + "".join(f'<th>{escape(str(c))}</th>' for c in datos.columns) + '</tr></thead>'
+            '<table><thead><tr>' + "".join(f'<th>{c}</th>' for c in encabezados) + '</tr></thead>'
             '<tbody>' + "".join(filas) + '</tbody></table></div></div>')
 
 

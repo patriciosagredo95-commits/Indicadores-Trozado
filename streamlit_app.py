@@ -9,7 +9,7 @@ ejecutar_sync(automatico=True)
 
 paginas = {"Indicadores": [
     st.Page("app_pages/dashboard.py", title="Inicio", default=True),
-    st.Page("app_pages/estimacion.py", title="Estimación"),
+    st.Page("app_pages/estimacion.py", title="Estimación Pedido"),
 ], "Datos": [
     st.Page("app_pages/datos.py", title="Datos y cargas"),
 ]}

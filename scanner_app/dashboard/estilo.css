@@ -31,10 +31,10 @@ html,body,[data-testid="stAppViewContainer"],.stApp {background:var(--plane);col
 .eyebrow {font-family:var(--f-disp);font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2)}
 .masthead h1 {margin:0;padding:0;font-family:var(--f-serif);font-size:clamp(34px,4.4vw,52px);font-weight:600;letter-spacing:-.015em;line-height:1.06;color:var(--ink)}
 .brand-rule {height:3px;background:var(--brand);width:100%}
-.st-key-pestanas {gap:25px!important;align-items:center;flex-wrap:wrap}
-.st-key-pestanas > [data-testid="stHorizontalBlock"] {gap:25px!important}
-.st-key-pestanas [data-testid="stPageLink-NavLink"] {padding:0;background:transparent;border-radius:0;min-height:24px;color:var(--gerencia-muted)}
-.st-key-pestanas [data-testid="stPageLink-NavLink"] p {font-family:'Segoe UI',system-ui,sans-serif;font-size:14px;font-weight:600;margin:0}
+.st-key-pestanas {gap:32px!important;align-items:center;flex-wrap:wrap}
+.st-key-pestanas > [data-testid="stHorizontalBlock"] {gap:32px!important}
+.st-key-pestanas [data-testid="stPageLink-NavLink"] {padding:0;background:transparent;border-radius:0;min-height:28px;color:var(--gerencia-muted)}
+.st-key-pestanas [data-testid="stPageLink-NavLink"] p {font-family:'Segoe UI',system-ui,sans-serif;font-size:16px;font-weight:600;margin:0}
 .st-key-pestanas [data-testid="stPageLink-NavLink"] span {color:inherit}
 .st-key-pestanas [data-testid="stPageLink-NavLink"]:hover {background:transparent;text-decoration:underline}
 .st-key-pestanas [class*="st-key-pestana-activa"] [data-testid="stPageLink-NavLink"] {color:var(--gerencia-ink)}
@@ -84,26 +84,51 @@ html,body,[data-testid="stAppViewContainer"],.stApp {background:var(--plane);col
 .badge.good {color:#165b40;background:#e8f3ec;border-color:#cae1d4}
 .badge.warn {color:#82540e;background:#fff3d9;border-color:#ead3a0}
 .badge.crit {color:#9c2830;background:#fbecee;border-color:#eccbd0}
-.composicion-barra {display:flex;height:26px;width:100%;background:var(--plane);overflow:hidden;border-radius:3px}
-.composicion-segmento {display:block;height:100%;flex:none;box-sizing:border-box}
-.composicion-segmento + .composicion-segmento {border-left:2px solid white}
-.composicion-leyenda {display:flex;flex-wrap:wrap;gap:14px 24px;list-style:none;margin:18px 0 0;padding:0;color:var(--gerencia-ink);font-size:13px}
-.composicion-leyenda li {display:flex;align-items:baseline;gap:8px;color:var(--gerencia-ink)}
-.composicion-leyenda strong {font-weight:600;font-variant-numeric:tabular-nums}
-.composicion-color {display:inline-block;flex:none;width:10px;height:10px;border-radius:1px}
 .escuadrias-resumen {margin:0 0 14px;font-size:13px;line-height:1.5}
 .escuadrias-resumen.crit {color:var(--crit-ink)}
 .escuadrias-resumen.good {color:var(--good-ink)}
 .escuadrias-resumen.neutral {color:var(--gerencia-muted)}
-.tabla-escuadrias td {font-family:var(--f-body);font-size:13px;font-variant-numeric:tabular-nums}
-.tabla-escuadrias th:nth-child(n+2):nth-child(-n+6),.tabla-escuadrias td:nth-child(n+2):nth-child(-n+6) {text-align:right}
+/* Tabla de escuadrías: todas las columnas centradas, encabezado con la unidad abajo. */
+.tabla-escuadrias {border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.tabla-escuadrias th,.tabla-escuadrias td {text-align:center}
+/* Anchos fijos por columna: los números no se aprietan y la causa no se estira. */
+.tabla-escuadrias table {table-layout:fixed;min-width:860px}
+.tabla-escuadrias th {padding:11px 8px;background:#eaf0f1;border-bottom-color:var(--rule);color:var(--gerencia-ink);line-height:1.3;white-space:normal;vertical-align:middle}
+.tabla-escuadrias th small {display:block;margin-top:2px;font-size:11px;font-weight:500;color:var(--gerencia-muted)}
+.tabla-escuadrias :is(th,td):nth-child(1) {width:11%}
+.tabla-escuadrias :is(th,td):nth-child(2) {width:6%}
+.tabla-escuadrias :is(th,td):nth-child(3) {width:10%}
+.tabla-escuadrias :is(th,td):nth-child(4) {width:12%}
+.tabla-escuadrias :is(th,td):nth-child(5) {width:9%}
+.tabla-escuadrias :is(th,td):nth-child(6) {width:10%}
+.tabla-escuadrias :is(th,td):nth-child(7) {width:14%}
+.tabla-escuadrias :is(th,td):nth-child(8) {width:28%}
+.tabla-escuadrias td {padding:12px 8px;font-family:var(--f-body);font-size:13px;font-variant-numeric:tabular-nums;color:var(--gerencia-ink)}
 .tabla-escuadrias td:first-child {font-weight:600}
-/* Tablas de Estimación: columnas numéricas a la derecha. */
+.tabla-escuadrias td:last-child {white-space:normal}
+/* Causa: una línea corta por parte, con el valor destacado. */
+.tabla-escuadrias .causa {display:inline-grid;grid-template-columns:auto auto;gap:3px 10px;text-align:left;font-size:13px;line-height:1.4;color:var(--gerencia-ink)}
+.tabla-escuadrias .causa > span {display:contents}
+.tabla-escuadrias .causa strong {text-align:right;font-weight:650;color:var(--crit-ink)}
+.tabla-escuadrias .sin-causa {color:#b7c4c8}
+/* Tabla de Estimación: producto a la izquierda y las demás columnas centradas. */
 .tabla-estimacion td {font-family:var(--f-body);font-size:13px;font-variant-numeric:tabular-nums}
-.tabla-estimacion:not(.tabla-estimacion-runs) th:nth-child(n+2):nth-child(-n+6),
-.tabla-estimacion:not(.tabla-estimacion-runs) td:nth-child(n+2):nth-child(-n+6),
-.tabla-estimacion-pedido th:nth-child(7),.tabla-estimacion-pedido td:nth-child(7) {text-align:right;width:11%;white-space:nowrap}
-.tabla-estimacion-estado th:nth-child(8),.tabla-estimacion-estado td:nth-child(8) {text-align:left;white-space:nowrap}
+.tabla-estimacion:not(.tabla-estimacion-runs) {border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.tabla-estimacion:not(.tabla-estimacion-runs) th:nth-child(n+2),
+.tabla-estimacion:not(.tabla-estimacion-runs) td:nth-child(n+2) {text-align:center;width:11%}
+.tabla-estimacion-estado th:nth-child(8),.tabla-estimacion-estado td:nth-child(8) {width:14%}
+.tabla-estimacion:not(.tabla-estimacion-runs) :is(th,td):first-child {padding-left:18px}
+.tabla-estimacion:not(.tabla-estimacion-runs) thead tr,.tabla-estimacion tbody tr.estimacion-total {background:#eaf0f1}
+.tabla-estimacion tbody tr.estimacion-grupo {background:var(--surf-2)}
+.tabla-estimacion:not(.tabla-estimacion-runs) th {padding:11px 10px;background:transparent;border-bottom-color:var(--rule);color:var(--gerencia-ink);line-height:1.35}
+.tabla-estimacion th small {display:block;font-size:11px;font-weight:500;color:var(--gerencia-muted)}
+.tabla-estimacion .estimacion-buscado td {padding-top:16px;padding-bottom:16px;color:var(--gerencia-ink);font-weight:500}
+.tabla-estimacion .estimacion-buscado td:first-child {font-weight:600}
+.tabla-estimacion .estimacion-grupo td {padding-top:11px;padding-bottom:11px;color:var(--gerencia-ink)}
+.tabla-estimacion .estimacion-adicional td {padding-top:10px;padding-bottom:10px;border-bottom-color:#eff3f4;color:var(--gerencia-muted)}
+.tabla-estimacion .estimacion-total td {border-top:1px solid var(--rule);border-bottom-color:var(--rule);color:var(--gerencia-ink);font-size:14px}
+.tabla-estimacion .estimacion-perdida td {padding-top:11px;padding-bottom:11px;border-bottom:0;color:var(--gerencia-muted)}
+.estimacion-vacio {color:#b7c4c8}
 .tabla-estimacion-runs th:nth-child(n+2):nth-child(-n+6),.tabla-estimacion-runs td:nth-child(n+2):nth-child(-n+6) {text-align:left}
 .tabla-estimacion-runs th:first-child,.tabla-estimacion-runs td:first-child,
 .tabla-estimacion-runs th:last-child,.tabla-estimacion-runs td:last-child {text-align:right}

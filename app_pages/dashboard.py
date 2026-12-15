@@ -5,10 +5,10 @@ from scanner_app.dashboard import charts, kpis
 from scanner_app.dashboard.filtros import filtros_produccion, nota_seleccion
 from scanner_app.dashboard.rendimiento import (
     calcular_rendimiento_mensual, indice_rendimiento_por_escuadria,
-    promedio_por_lote, serie_diaria_por_asignacion, serie_diaria_rendimiento,
+    producto_y_recuperacion, promedio_por_lote, serie_diaria_por_asignacion, serie_diaria_rendimiento,
 )
 from scanner_app.dashboard.ui import (
-    composicion_rendimiento, delta, encabezado, grafico, numero,
+    delta, encabezado, grafico, numero,
     periodo_anterior, redondear, seccion, tabla_escuadrias, tarjetas,
 )
 from scanner_app.db import sesion_lectura
@@ -99,18 +99,6 @@ if "total_cortes" in df.columns:
 grafico("Metros lineales consumidos por día", "Largo consumido cada día en los RUN de producción.",
         charts.metros_lineales_en_el_tiempo(df, dominio_fechas=dominio_fechas))
 
-with seccion("Composición del rendimiento", "Cómo se reparte el rendimiento total entre las asignaciones. Variación en pp respecto del período anterior."):
-    campos = ["producto_principal", "co_producto_principal", "co_producto_secundario", "recuperacion"]
-    items = []
-    for campo, asignacion, color in zip(campos, charts._COLOR_ASIGNACION.domain, charts._COLOR_ASIGNACION.range):
-        seleccion = df[df["asignacion"] == asignacion]
-        disponible = seleccion["run_id"].notna().any() and seleccion["volumen_nominal_pct"].notna().any()
-        seleccion_previa = previo[previo["asignacion"] == asignacion] if anterior else previo
-        base = getattr(anterior, campo) if anterior and seleccion_previa["volumen_nominal_pct"].notna().any() else None
-        items.append(dict(nombre=charts._ETIQUETAS[asignacion], color=color,
-                          valor=getattr(r, campo) if disponible else None, anterior=base))
-    composicion_rendimiento(items)
-
 grafico("Comportamiento por asignación en el tiempo",
         "Rendimiento por asignación, día a día, con la metodología del reporte histórico. "
         "Clic en una curva o en la leyenda para destacarla; Mayús + clic para sumar otra; doble clic para ver todas.",
@@ -119,7 +107,24 @@ if "destino_recuperacion" in df and df["destino_recuperacion"].notna().any():
     grafico("Destino de la recuperación", "Volumen recuperado por destino, de mayor a menor.",
             charts.pareto_destino_recuperacion(df))
 
-with seccion("Escuadrías del período", "Rendimiento de cada escuadría comparado con su propio promedio histórico."):
+
+def causa(escuadria):
+    """Cómo cambiaron el producto y la recuperación respecto del promedio histórico
+    de la escuadría; juntos (más la pérdida) explican la diferencia con la meta."""
+    actual = producto_y_recuperacion(df[df["escuadria"] == escuadria])
+    base = producto_y_recuperacion(historico[historico["escuadria"] == escuadria])
+    cambios = sorted(((parte, actual[parte] - base[parte]) for parte in actual), key=lambda c: -abs(c[1]))
+    cambios = [(parte, cambio) for parte, cambio in cambios if redondear(cambio, 1) != 0]
+    if not cambios:
+        return [("Sin cambios en producto ni recuperación", "")]
+    # El cambio mayor siempre; el otro solo si también pesa (1 pp o más). Una línea por parte.
+    cambios = cambios[:1] + [c for c in cambios[1:] if abs(redondear(c[1], 1)) >= 1]
+    return [(f"{'Menos' if cambio < 0 else 'Más'} {parte}", delta(cambio, 0, "pp", decimales=1))
+            for parte, cambio in cambios]
+
+
+with seccion("Escuadrías del período", "Rendimiento de cada escuadría comparado con su propio promedio histórico. "
+             "Causa: cambio del producto (principal y co-productos) y de la recuperación respecto de ese promedio."):
     indice = indice_rendimiento_por_escuadria(df)
     metas = indice_rendimiento_por_escuadria(historico).set_index("escuadria")["indice_rendimiento"]
     produccion = df.groupby("escuadria").agg(run=("run_id", "nunique"), volumen=("volumen_nominal_m3", "sum"))
@@ -130,6 +135,7 @@ with seccion("Escuadrías del período", "Rendimiento de cada escuadría compara
         # Única tabla con decimales (pedido del usuario): diferencia y estado salen de
         # los valores ya redondeados a 1 decimal, para que cuadren con lo que se ve.
         diferencia = redondear(fila.indice_rendimiento, 1) - redondear(meta_escuadria, 1) if tiene_historial else None
+        bajo_meta = tiene_historial and diferencia < 0
         filas.append({
             "Escuadría": fila.escuadria,
             "RUN": numero(produccion.loc[fila.escuadria, "run"], 0),
@@ -137,6 +143,7 @@ with seccion("Escuadrías del período", "Rendimiento de cada escuadría compara
             "Rendimiento del período (%)": f"{numero(fila.indice_rendimiento, 1)} %",
             "Meta (%)": f"{numero(meta_escuadria, 1)} %" if tiene_historial else "—",
             "Diferencia (pp)": delta(diferencia, 0, "pp", decimales=1) if tiene_historial else "—",
-            "Estado": ("Cumple" if diferencia >= 0 else "Bajo meta") if tiene_historial else "Sin historial",
+            "Estado": ("Bajo meta" if bajo_meta else "Cumple") if tiene_historial else "Sin historial",
+            "Causa": causa(fila.escuadria) if bajo_meta else "—",
         })
     tabla_escuadrias(pd.DataFrame(filas))

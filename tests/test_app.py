@@ -131,7 +131,7 @@ def test_navegacion_y_frescura(datos, monkeypatch):
     assert "RUN hasta 01-01-2020" in html_app(app)
     assert "Indicadores de Trozado" in html_app(app)
     assert [enlace.proto.label for enlace in app.get("page_link")] == [
-        "Inicio", "Estimación", "Datos y cargas"]
+        "Inicio", "Estimación Pedido", "Datos y cargas"]
     assert all(not enlace.proto.icon for enlace in app.get("page_link"))
     for pagina in ["datos", "dashboard"]:
         app.switch_page(f"app_pages/{pagina}.py").run(timeout=20)
@@ -605,8 +605,7 @@ def datos_periodos(datos, monkeypatch):
     return periodo, historico, previo, consultas
 
 
-def test_inicio_cuatro_tarjetas_meta_unica_y_composicion(datos_periodos):
-    from scanner_app.dashboard import charts
+def test_inicio_cuatro_tarjetas_y_meta_unica(datos_periodos):
     from scanner_app.dashboard.rendimiento import calcular_rendimiento_mensual, promedio_por_lote
 
     periodo, historico, previo, consultas = datos_periodos
@@ -633,36 +632,64 @@ def test_inicio_cuatro_tarjetas_meta_unica_y_composicion(datos_periodos):
                for filas in spec["datasets"].values() for fila in filas)
     assert len(consultas) == 3
     assert any(c["fecha_desde"] is None and c["fecha_hasta"] is None for c in consultas)
-    composicion = next(h.proto.body for h in app.get("html") if 'class="composicion"' in h.proto.body)
-    for nombre in ("Producto principal", "Co-producto principal", "Co-producto secundario", "Recuperación"):
-        assert nombre in composicion
-    valores = [r.producto_principal, r.co_producto_principal, r.co_producto_secundario, r.recuperacion]
-    anchos = [float(v) for v in re.findall(r'composicion-segmento" style="width:([\d.]+)%', composicion)]
-    assert anchos == pytest.approx(valores, abs=1e-6)
-    assert re.findall(r'composicion-segmento" style="[^"]*background:(#[0-9a-f]+)', composicion) == charts._COLOR_ASIGNACION.range
-    assert "color:" not in composicion  # El color se aplica solo al fondo de segmentos y cuadritos.
 
 
 def test_tabla_escuadrias_orden_run_unicos_y_estados(datos_periodos):
     app = AppTest.from_file(str(ROOT / "app_pages/dashboard.py"), default_timeout=20).run(timeout=20)
     assert not app.exception
     tabla = next(h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
+    # La unidad va en una segunda línea del encabezado.
     assert re.findall(r'<th>(.*?)</th>', tabla) == [
-        "Escuadría", "RUN", "Volumen (m³)", "Rendimiento del período (%)", "Meta (%)", "Diferencia (pp)", "Estado"]
+        "Escuadría", "RUN", "Volumen<small>(m³)</small>", "Rendimiento del período<small>(%)</small>",
+        "Meta<small>(%)</small>", "Diferencia<small>(pp)</small>", "Estado", "Causa"]
     cuerpo = re.search(r'<tbody>(.*?)</tbody>', tabla, re.S)[1]
     filas = [[re.sub(r'<[^>]+>', '', c) for c in re.findall(r'<td>(.*?)</td>', f)]
              for f in re.findall(r'<tr[^>]*>(.*?)</tr>', cuerpo, re.S)]
+    # 21x100: histórico 90 % todo producto principal; período 60 % principal + 10 % co-producto.
     assert filas == [
-        ["21x100", "1", "7,00", "70,0 %", "90,0 %", "-20,0 pp", "▼ Bajo meta"],
-        ["20,5x143", "1", "4,00", "40,0 %", "30,0 %", "+10,0 pp", "▲ Cumple"],
-        ["48x84", "1", "3,00", "30,0 %", "—", "—", "– Sin historial"],
+        ["21x100", "1", "7,00", "70,0 %", "90,0 %", "-20,0 pp", "▼ Bajo meta", "Menos producto -20,0 pp"],
+        ["20,5x143", "1", "4,00", "40,0 %", "30,0 %", "+10,0 pp", "▲ Cumple", "—"],
+        ["48x84", "1", "3,00", "30,0 %", "—", "—", "– Sin historial", "—"],
     ]
+    assert '<span class="causa"><span>Menos producto <strong>-20,0 pp</strong></span></span>' in tabla
+    assert tabla.count('class="sin-causa"') == 2
     # Tabla principal: sin alto máximo, para que ninguna escuadría quede oculta.
     assert 'class="table-wrap table-wrap-completa tabla-escuadrias"' in next(
         h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
     assert '▼ 1 de 2 escuadrías bajo la meta: 21x100 (-20,0 pp).' in tabla
     assert re.search(r'<tr class="escuadria-bajo-meta"><td>21x100</td>', tabla)
     assert tabla.count('class="escuadria-bajo-meta"') == 1
+
+
+@pytest.mark.parametrize("periodo,historico,esperada", [
+    # Principal y co-productos se suman en «producto»; la recuperación (-0,5 pp) pesa menos de 1 pp.
+    ({0: .50, 1: .15, 3: .095}, {0: .60, 1: .20, 3: .10}, [("Menos producto", "-15,0 pp")]),
+    # Volumen que pasó de producto a recuperación: una línea por parte, la mayor primero.
+    ({0: .50, 3: .30}, {0: .80, 3: .10}, [("Menos producto", "-30,0 pp"), ("Más recuperación", "+20,0 pp")]),
+    ({0: .78, 3: .02}, {0: .80, 3: .10}, [("Menos recuperación", "-8,0 pp"), ("Menos producto", "-2,0 pp")]),
+    # La baja está en filas sin asignación.
+    ({None: .50, 0: .30}, {None: .60, 0: .30}, [("Sin cambios en producto ni recuperación", "")]),
+])
+def test_causa_de_escuadria_bajo_meta(datos, monkeypatch, periodo, historico, esperada):
+    from scanner_app.dashboard import charts
+
+    base = datos.iloc[0].to_dict()
+    asignaciones = charts._COLOR_ASIGNACION.domain
+
+    def filas(porcentajes, run_id):
+        return pd.DataFrame([dict(base, run_id=run_id, escuadria="21x100", volumen_nominal_pct=pct,
+                                  volumen_nominal_m3=pct * 10, asignacion=None if i is None else asignaciones[i])
+                             for i, pct in porcentajes.items()])
+
+    def cargar(*a, **kw):
+        return filas(historico, 30) if kw["fecha_desde"] is None else filas(periodo, 10)
+
+    monkeypatch.setattr(facts_repo, "load_production", cargar)
+    app = AppTest.from_file(str(ROOT / "app_pages/dashboard.py"), default_timeout=20).run(timeout=20)
+    assert not app.exception
+    tabla = next(h.proto.body for h in app.get("html") if "<th>Escuadría</th>" in h.proto.body)
+    lineas = "".join(f"<span>{texto}{f' <strong>{valor}</strong>' if valor else ''}</span>" for texto, valor in esperada)
+    assert f'<td><span class="causa">{lineas}</span></td>' in tabla
 
 
 def test_meta_mismos_filtros_del_periodo(datos, monkeypatch):
@@ -693,8 +720,9 @@ def test_inicio_muestra_todo_en_orden_sin_mas_detalle(datos, opcionales):
     assert all(t.value is False and t.label == "Etiquetas de datos" for t in app.toggle)
     html = html_app(app)
     assert "Más detalle" not in html and "Volumen nominal por día" not in html
+    assert "Composición del rendimiento" not in html and 'class="composicion' not in html
     titulos = ["Rendimiento diario", "Volumen por día", "Cortes por día", "Metros lineales consumidos por día",
-               "Composición del rendimiento", "Comportamiento por asignación en el tiempo",
+               "Comportamiento por asignación en el tiempo",
                "Destino de la recuperación", "Escuadrías del período"]
     if not opcionales:
         titulos = [t for t in titulos if t not in {"Cortes por día", "Destino de la recuperación"}]
@@ -728,24 +756,6 @@ def test_blank_sin_datos_cero_valido_y_ctk_sin_run(datos, valor, esperado):
     tarjetas = tarjetas_app(app)
     assert f'kpi-value">{esperado}<small>' in tarjetas[2]
     assert 'kpi-value">Sin RUN<small></small>' in tarjetas[3]
-    composicion = next(h.proto.body for h in app.get("html") if 'class="composicion"' in h.proto.body)
-    assert composicion.count("Sin datos") == 2
-
-
-@pytest.mark.parametrize("valores,esperados", [([60., 20., 10., 5.], [60., 20., 10., 5.]),
-                                               ([120., 40., 20., 20.], [60., 20., 10., 10.]),
-                                               ([0., None, 25., None], [25.])])
-def test_composicion_anchos_escala_y_escape(monkeypatch, valores, esperados):
-    capturas = []
-    monkeypatch.setattr(st, "html", capturas.append)
-    ui.composicion_rendimiento([
-        dict(nombre='<img src=x> & "texto"', color="#2a78d6", valor=v, anterior=10.) for v in valores])
-    html = capturas[0]
-    anchos = [float(v) for v in re.findall(r'composicion-segmento" style="width:([\d.]+)%', html)]
-    assert anchos == pytest.approx(esperados)
-    assert "<img" not in html and "&lt;img src=x&gt; &amp; &quot;texto&quot;" in html
-    assert html.count("Sin datos") == valores.count(None)
-    assert "color:" not in html
 
 
 def test_graficos_diarios_alineados_y_sin_etiquetas_de_datos(datos, monkeypatch):
