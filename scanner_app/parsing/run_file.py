@@ -100,12 +100,34 @@ def _leer_total_cortes(ws) -> int:
     )
 
 
+# El scanner escribe la fecha según el formato regional de su PC. Desde el
+# 14-12-2026 llega en formato de Estados Unidos: mes/día/año y hora AM/PM.
+_FECHA_EEUU = re.compile(
+    r"(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP])\.?\s*M\.?", re.IGNORECASE)
+
+
 def _parse_datetime(valor) -> datetime | None:
+    """Acepta «14-12-2026 08:43» (Chile) y «12/14/2026 8:43 AM» (Estados Unidos).
+    AM/PM se interpreta aquí para no depender del idioma del equipo."""
     if valor is None:
         return None
     if isinstance(valor, datetime):
         return valor
-    return datetime.strptime(str(valor).strip(), "%d-%m-%Y %H:%M")
+    texto = " ".join(str(valor).split())
+    try:
+        return datetime.strptime(texto, "%d-%m-%Y %H:%M")
+    except ValueError:
+        pass
+    eeuu = _FECHA_EEUU.fullmatch(texto)
+    if eeuu:
+        mes, dia, anio, hora, minuto, segundo, meridiano = eeuu.groups()
+        hora = int(hora)
+        if not 1 <= hora <= 12:
+            raise ValueError(f"Hora fuera de rango en la fecha '{texto}'.")
+        hora = hora % 12 + (12 if meridiano.upper() == "P" else 0)
+        return datetime(int(anio), int(mes), int(dia), hora, int(minuto), int(segundo or 0))
+    raise ValueError(f"Fecha '{texto}' con formato no reconocido. "
+                     "Se esperaba «14-12-2026 08:43» o «12/14/2026 8:43 AM».")
 
 
 def _leer_total_tablas_volumen_nominal(ws) -> float:

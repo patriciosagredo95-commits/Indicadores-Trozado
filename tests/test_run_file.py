@@ -69,6 +69,45 @@ def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None, tota
     return archivo
 
 
+@pytest.mark.parametrize("texto,esperado", [
+    ("14-12-2026 08:43", datetime(2026, 12, 14, 8, 43)),
+    # Formato de Estados Unidos (PC del scanner desde el 14-12-2026).
+    ("12/14/2026 8:43 AM", datetime(2026, 12, 14, 8, 43)),
+    ("12/14/2026 4:32 PM", datetime(2026, 12, 14, 16, 32)),
+    ("12/14/2026 12:05 AM", datetime(2026, 12, 14, 0, 5)),
+    ("12/14/2026 12:30 PM", datetime(2026, 12, 14, 12, 30)),
+    ("1/5/2027  9:07:15 pm", datetime(2027, 1, 5, 21, 7, 15)),
+    ("12/15/2026 8:30 AM", datetime(2026, 12, 15, 8, 30)),
+])
+def test_fecha_formato_chile_y_estados_unidos(texto, esperado):
+    from scanner_app.parsing.run_file import _parse_datetime
+
+    assert _parse_datetime(texto) == esperado
+
+
+@pytest.mark.parametrize("texto", ["14/12/2026 08:43", "12/14/2026 13:05 PM", "13/14/2026 8:43 AM", "ayer"])
+def test_fecha_ambigua_o_invalida_no_se_adivina(texto):
+    from scanner_app.parsing.run_file import _parse_datetime
+
+    with pytest.raises(ValueError):
+        _parse_datetime(texto)
+
+
+def test_archivo_con_fecha_de_estados_unidos_se_lee_completo():
+    archivo = archivo_run()
+    wb = openpyxl.load_workbook(archivo)
+    ws = wb.active
+    ws.cell(RUN_META_FILAS["comienzo"][0], 2, "12/14/2026 4:32 PM")
+    ws.cell(RUN_META_FILAS["fin"][0], 2, "12/14/2026 7:58 PM")
+    salida = BytesIO()
+    wb.save(salida)
+    salida.seek(0)
+    resultado = parse_run_file(salida)
+    assert resultado.metadata.comienzo == datetime(2026, 12, 14, 16, 32)
+    assert resultado.metadata.fin == datetime(2026, 12, 14, 19, 58)
+    assert len(resultado.productos) == 1
+
+
 def test_formato_anterior_prioriza_columnas_originales():
     resultado = parse_run_file(archivo_run(total_tablas=0))
     assert not resultado.volumen_nominal_pct_derivado
