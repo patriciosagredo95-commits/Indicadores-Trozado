@@ -984,6 +984,24 @@ def test_destino_unifica_nombres_repetidos_de_los_run():
     assert agregado["Pata Generica"] == pytest.approx(18.03)
 
 
+def test_destino_quita_medidas_y_une_los_repetidos():
+    from scanner_app.dashboard import charts
+
+    # Nombres reales de los RUN cargados -> nombre que debe mostrarse.
+    esperados = {
+        "75BASE": "Base", "base": "Base", "5 115 709 Base": "Base", "X709 Base REC": "Base",
+        "Base Americana": "Base", "Base medula": "Base medula",
+        "Mueble": "Mueble", "mueble": "Mueble", "-Mueble": "Mueble", "Mueble 35": "Mueble",
+        "8 130 pata rectangular": "Pata rectangular", "8 52 pata rectangular": "Pata rectangular",
+        "8 64 rectangular": "Pata rectangular", "Pata": "Pata", "Pata Generica": "Pata Generica",
+        "FC 410": "FC", "FC 420": "FC", "FC Mueble": "FC Mueble",
+        "BOARD": "Board", "X410": "Sin destino", "Box": "Box", "  ": None, None: None,
+    }
+    nombres = pd.Series(list(esperados), dtype=object)
+    unificados = charts.unificar_destinos(nombres, pd.Series(1.0, index=nombres.index))
+    assert [v if isinstance(v, str) else None for v in unificados] == list(esperados.values())
+
+
 @pytest.mark.parametrize("cantidad", [1, 2, 3])
 def test_resumen_escuadrias_lista_conjuncion_y_escape(monkeypatch, cantidad):
     capturas = []

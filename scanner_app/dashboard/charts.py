@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from copy import deepcopy
 from datetime import date
 
@@ -317,18 +318,34 @@ def cortes_en_el_tiempo(df: pd.DataFrame, agrupacion: str = "Día", *, dominio_f
 
 
 # Nombres de destino que llegan en los RUN y corresponden a otro destino
-# (clave en minúsculas, sin espacios repetidos -> nombre que se muestra).
-_DESTINO_SINONIMOS = {"base americana": "Base", "5 115 709 base": "Base"}
+# (clave en minúsculas, ya sin medidas -> nombre que se muestra).
+_DESTINO_SINONIMOS = {
+    "base": "Base", "base americana": "Base", "base rec": "Base",
+    "rectangular": "Pata rectangular", "board": "Board",
+}
+# Restos de escuadría o largo dentro del destino: "75BASE", "X709 Base", "Mueble 35".
+_MEDIDA_EN_DESTINO = re.compile(r"(?:(?<![^\W\d_])[xX])?\d+(?:[.,]\d+)*")
+_SIN_DESTINO = "Sin destino"
+
+
+def _limpiar_destino(valor) -> str | None:
+    """Quita medidas, guiones sueltos y espacios repetidos, y aplica los
+    sinónimos. Un nombre que solo trae medidas ("X410") queda como "Sin destino"
+    para no perder su volumen; un valor vacío sigue vacío."""
+    if pd.isna(valor) or not str(valor).strip():
+        return None
+    palabras = (p.strip("-_.,") for p in _MEDIDA_EN_DESTINO.sub(" ", str(valor)).split())
+    limpio = " ".join(p for p in palabras if p)
+    return _DESTINO_SINONIMOS.get(limpio.casefold(), limpio) or _SIN_DESTINO
 
 
 def unificar_destinos(destinos: pd.Series, volumen: pd.Series) -> pd.Series:
-    """Une los destinos que solo cambian en mayúsculas o espacios ("mueble" y
-    "Mueble") y los sinónimos de _DESTINO_SINONIMOS ("Base Americana" -> "Base").
+    """Une los destinos que solo cambian en mayúsculas, espacios o medidas
+    ("mueble", "-Mueble" y "Mueble 35") y los sinónimos de _DESTINO_SINONIMOS
+    ("Base Americana" -> "Base").
     Fuera de los sinónimos, se muestra la variante de mayor volumen que parte
     con mayúscula; si ninguna parte con mayúscula, se capitaliza la primera letra."""
-    limpios = destinos.map(lambda v: " ".join(str(v).split()) if pd.notna(v) and str(v).strip() else None)
-    limpios = limpios.map(lambda v: _DESTINO_SINONIMOS.get(v.casefold(), v) if isinstance(v, str) else None)
-    unificados = unificar_nombres(limpios, volumen, preferir_mayuscula=True)
+    unificados = unificar_nombres(destinos.map(_limpiar_destino), volumen, preferir_mayuscula=True)
     fijos = {nombre.casefold(): nombre for nombre in _DESTINO_SINONIMOS.values()}
     return unificados.map(lambda v: fijos.get(v.casefold(), v) if isinstance(v, str) else v)
 
