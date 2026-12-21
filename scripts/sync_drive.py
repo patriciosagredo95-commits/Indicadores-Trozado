@@ -58,9 +58,9 @@ def verificar_base(engine):
 
 def estados_reproceso(valor):
     estados = frozenset(e.strip().casefold() for e in valor.split(","))
-    permitidos = {"cargado", "ya_cargado", "conflicto", "error"}
+    permitidos = {"cargado", "ya_cargado", "conflicto", "error", "descartado"}
     if not estados or not estados <= permitidos:
-        raise argparse.ArgumentTypeError("Use estados separados por coma: cargado, ya_cargado, conflicto, error.")
+        raise argparse.ArgumentTypeError("Use estados separados por coma: cargado, ya_cargado, conflicto, error, descartado.")
     return estados
 
 

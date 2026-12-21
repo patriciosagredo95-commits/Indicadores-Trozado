@@ -279,6 +279,19 @@ def test_sync_omite_inalterados_y_sigue_errores(orquestacion, monkeypatch):
     assert procesar.call_count == 2
 
 
+def test_descartado_no_se_reintenta_salvo_que_cambie(orquestacion, monkeypatch):
+    fecha = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    anteriores = [dict(drive_file_id="igual", modified_time=fecha, md5="abc", estado="descartado"),
+                  dict(drive_file_id="editado", modified_time=fecha, md5="abc", estado="descartado")]
+    monkeypatch.setattr(drive_repo, "archivos", lambda conn: anteriores)
+    monkeypatch.setattr(sync, "listar_runs", lambda *args: [item(id="igual"), item(id="editado", md5="nuevo")])
+    procesar = MagicMock(return_value="cargado")
+    monkeypatch.setattr(sync, "procesar_archivo", procesar)
+    resultado = sync.sincronizar(orquestacion, FUENTE)
+    assert resultado.omitidos == 1
+    assert [c.args[2]["id"] for c in procesar.call_args_list] == ["editado"]
+
+
 def test_limite_automatico_y_boton_manual(orquestacion, monkeypatch):
     monkeypatch.setattr(drive_repo, "estado", lambda conn: dict(iniciado_en=datetime.now(timezone.utc)))
     listar = MagicMock(return_value=[])
