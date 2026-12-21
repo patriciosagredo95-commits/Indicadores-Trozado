@@ -78,6 +78,9 @@ def archivo_run(*, nuevo=False, porcentaje=True, estado=True, cambios=None, tota
     ("12/14/2026 12:30 PM", datetime(2026, 12, 14, 12, 30)),
     ("1/5/2027  9:07:15 pm", datetime(2027, 1, 5, 21, 7, 15)),
     ("12/15/2026 8:30 AM", datetime(2026, 12, 15, 8, 30)),
+    # Año con 2 dígitos (desde el 15-12-2026).
+    ("12/15/26 12:26 PM", datetime(2026, 12, 15, 12, 26)),
+    ("12/18/26 9:55 AM", datetime(2026, 12, 18, 9, 55)),
 ])
 def test_fecha_formato_chile_y_estados_unidos(texto, esperado):
     from scanner_app.parsing.run_file import _parse_datetime
@@ -85,7 +88,7 @@ def test_fecha_formato_chile_y_estados_unidos(texto, esperado):
     assert _parse_datetime(texto) == esperado
 
 
-@pytest.mark.parametrize("texto", ["14/12/2026 08:43", "12/14/2026 13:05 PM", "13/14/2026 8:43 AM", "ayer"])
+@pytest.mark.parametrize("texto", ["14/12/2026 08:43", "12/14/2026 13:05 PM", "13/14/2026 8:43 AM", "12/14/226 8:43 AM", "ayer"])
 def test_fecha_ambigua_o_invalida_no_se_adivina(texto):
     from scanner_app.parsing.run_file import _parse_datetime
 
