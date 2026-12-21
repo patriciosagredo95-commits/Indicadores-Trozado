@@ -5,7 +5,7 @@ from scanner_app.dashboard import charts, kpis
 from scanner_app.dashboard.filtros import filtros_produccion, nota_seleccion
 from scanner_app.dashboard.rendimiento import (
     calcular_rendimiento_mensual, indice_rendimiento_por_escuadria,
-    producto_y_recuperacion, promedio_por_lote, serie_diaria_por_asignacion, serie_diaria_rendimiento,
+    producto_y_recuperacion, promedio_por_lote, serie_diaria_por_asignacion, resumen_diario,
 )
 from scanner_app.dashboard.ui import (
     delta, encabezado, grafico, numero,
@@ -86,18 +86,26 @@ tarjetas([
     indicador("Rendimiento a CTK", "ctk"),
 ])
 
-# Incluye los días con solo rechazos para que todos los gráficos diarios calcen en fechas.
-fechas = pd.to_datetime(df["fecha"])
-dominio_fechas = [fechas.min().isoformat(), fechas.max().isoformat()]
-grafico("Rendimiento diario", "Rendimiento total (promedio por RUN) y rendimiento a Block y a CTK (% del volumen) de cada día. Línea punteada: meta (promedio histórico).",
-        charts.rendimiento_diario(serie_diaria_rendimiento(df), meta, rotulo="Meta", dominio_fechas=dominio_fechas))
-grafico("Volumen por día", "Volumen de producción de cada día; excluye siempre las corridas de rechazo.",
-        charts.volumen_en_el_tiempo(df, dominio_fechas=dominio_fechas))
-if "total_cortes" in df.columns:
-    grafico("Cortes por día", "Cortes de cada día, contando cada RUN una sola vez.",
-            charts.cortes_en_el_tiempo(df, dominio_fechas=dominio_fechas))
-grafico("Metros lineales consumidos por día", "Largo consumido cada día en los RUN de producción.",
-        charts.metros_lineales_en_el_tiempo(df, dominio_fechas=dominio_fechas))
+# Los días presentes, incluso los de solo rechazo, comparten banda en todas las filas.
+diario = resumen_diario(df, meta)
+dominio_fechas = pd.to_datetime(diario["fecha"]).dt.strftime("%Y-%m-%d").tolist()
+
+grafico("Rendimiento y mezcla por día",
+        "Rendimiento total de cada día (promedio por RUN) frente a la meta (promedio histórico, línea punteada); "
+        "en rojo, los días bajo la meta. Debajo, qué parte del volumen de cada día fue CTK, Block o Recuperación.",
+        [charts.rendimiento_diario(diario, meta, rotulo="Meta", dominio_fechas=dominio_fechas),
+         charts.mezcla_diaria(diario, dominio_fechas=dominio_fechas)],
+        datos=diario[["fecha", "rendimiento_total", "diferencia_meta", "ctk", "block", "recuperacion",
+                      "volumen_nominal_m3", "num_runs"]])
+
+campos_produccion = [c for c in ("volumen_nominal_m3", "total_cortes", "largo_m") if c in diario]
+grafico("Producción por día",
+        "Volumen, cortes y metros lineales consumidos de cada día. Volumen y metros excluyen siempre las corridas de rechazo. "
+        "Línea punteada: promedio diario del período.",
+        [charts.produccion_diaria(diario, campo, dominio_fechas=dominio_fechas,
+                                 mostrar_fechas=i == len(campos_produccion) - 1)
+         for i, campo in enumerate(campos_produccion)],
+        datos=diario[["fecha", *campos_produccion, "num_runs"]])
 
 grafico("Comportamiento por asignación en el tiempo",
         "Rendimiento por asignación, día a día, con la metodología del reporte histórico. "

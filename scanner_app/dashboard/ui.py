@@ -148,19 +148,23 @@ def tabla(datos, *, ajustar_texto=False, completa=False, clase=""):
     """Tabla de consulta con números chilenos, sin alterar el DataFrame original."""
     datos = datos.copy()
     etiquetas = {"valor": "Rendimiento (%)", "periodo": "Período", "fecha": "Fecha",
-                 "volumen_nominal_m3": "Volumen (m³)", "largo_m": "Largo (m)",
+                 "volumen_nominal_m3": "Volumen (m³)", "largo_m": "Metros lineales (m)",
                  "total_cortes": "Cortes", "serie": "Serie", "asignacion": "Asignación",
                  "escuadria": "Escuadría", "operador": "Operador", "tipo": "Tipo",
                  "destino_recuperacion": "Destino de recuperación", "rendimiento_pct": "Rendimiento (%)",
                  "referencia": "Referencia", "estado": "Estado", "indice_rendimiento": "Índice de rendimiento (%)",
-                 "productos": "Productos"}
+                 "productos": "Productos", "rendimiento_total": "Rendimiento total (%)",
+                 "diferencia_meta": "Diferencia con la meta (pp)", "block": "Block (%)", "ctk": "CTK (%)",
+                 "recuperacion": "Recuperación (%)", "otros": "Otros (%)", "num_runs": "N.º RUN"}
     for campo in datos:
         if campo in {"fecha", "periodo"}:
             datos[campo] = pd.to_datetime(datos[campo], errors="coerce").dt.strftime("%d-%m-%Y").fillna("—")
         elif pd.api.types.is_numeric_dtype(datos[campo]) and not pd.api.types.is_bool_dtype(datos[campo]):
-            porcentaje = campo in {"valor", "rendimiento_pct", "indice_rendimiento"} or "(%)" in campo
+            porcentaje = campo in {"valor", "rendimiento_pct", "indice_rendimiento", "rendimiento_total",
+                                   "block", "ctk", "recuperacion", "otros"} or "(%)" in campo
             datos[campo] = datos[campo].map(
-                lambda v: numero(v) + (" %" if porcentaje and pd.notna(v) else ""))
+                lambda v: delta(v, 0, "pp", decimales=1).replace("-", "−") if campo == "diferencia_meta" and pd.notna(v)
+                else numero(v) + (" %" if porcentaje and pd.notna(v) else ""))
         else:
             datos[campo] = datos[campo].map(
                 lambda v: "—" if pd.isna(v) or v == "None" else
@@ -221,16 +225,24 @@ def tabla_escuadrias(datos):
             '<tbody>' + "".join(filas) + '</tbody></table></div></div>')
 
 
-def grafico(titulo, descripcion, chart, *, contenido_extra=None):
+def grafico(titulo, descripcion, chart, *, datos=None, contenido_extra=None):
     from scanner_app.dashboard import charts
 
+    varios = isinstance(chart, (list, tuple))
+    if varios and datos is None:
+        raise ValueError("Una tarjeta con varios gráficos necesita su tabla de detalle.")
+    graficos = chart if varios else [chart]
     with seccion(titulo, descripcion, control_etiquetas=True) as etiquetas:
-        st.altair_chart(charts.presentar(charts.con_etiquetas(chart) if etiquetas else chart), width="stretch", theme=None)
+        for figura in graficos:
+            st.altair_chart(charts.presentar(charts.con_etiquetas(figura) if etiquetas else figura), width="stretch", theme=None)
         if contenido_extra is not None:
             contenido_extra()
         with st.expander("Ver detalle"):
-            for datos in charts.datos_grafico(chart):
+            if datos is not None:
                 tabla(datos)
+            else:
+                for detalle in charts.datos_grafico(chart):
+                    tabla(detalle)
 
 
 def columnas(*, archivos=False):

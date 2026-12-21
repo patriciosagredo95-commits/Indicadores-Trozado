@@ -165,22 +165,48 @@ def agrupar_periodo(df: pd.DataFrame, agrupacion: str) -> pd.Series:
     return fechas
 
 
-def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
-    """Formato largo (fecha, serie, valor) para graficar día a día el
-    rendimiento Total (promedio de los RUN presentes ESE día) y el rendimiento
-    a Block y a CTK (% del volumen nominal de ese día), con los mismos métodos
-    que las tarjetas de Rendimiento Mensual."""
+def resumen_diario(df: pd.DataFrame, referencia: float | None = None) -> pd.DataFrame:
+    """Una fila por día; conserva las fórmulas y exclusiones de cada indicador."""
+    columnas = ["fecha", "rendimiento_total", "diferencia_meta", "ctk", "block", "recuperacion", "otros",
+                "volumen_nominal_m3", "largo_m", "num_runs", "volumen_dia_m3"]
+    if "total_cortes" in df:
+        columnas.append("total_cortes")
     if df.empty:
-        return pd.DataFrame(columns=["fecha", "serie", "valor"])
-
+        return pd.DataFrame(columns=columnas)
+    cortes = None
+    if "total_cortes" in df:
+        runs = df.dropna(subset=["run_id", "total_cortes"]).drop_duplicates("run_id")
+        cortes = runs.groupby("fecha")["total_cortes"].sum()
     filas = []
-    for fecha, grupo in df.groupby("fecha"):
-        filas.append({"fecha": fecha, "serie": "Total", "valor": promedio_por_lote(grupo)})
-        if grupo["volumen_nominal_m3"].sum() > 0:
-            for tipo, etiqueta in (("BLANK", "Block"), ("CTK", "CTK")):
-                filas.append({"fecha": fecha, "serie": etiqueta,
-                              "valor": porcentaje_del_volumen(grupo, "tipo", tipo)})
-    return pd.DataFrame(filas)
+    for fecha, grupo in df.groupby("fecha", sort=True):
+        volumen = float(grupo["volumen_nominal_m3"].sum())
+        total = promedio_por_lote(grupo)
+        partes = {campo: porcentaje_del_volumen(grupo, "tipo", tipo) if volumen > 0 else float("nan")
+                  for campo, tipo in (("ctk", "CTK"), ("block", "BLANK"), ("recuperacion", "RECUP"))}
+        otros = grupo.loc[~grupo["tipo"].isin(["CTK", "BLANK", "RECUP"]), "volumen_nominal_m3"].sum()
+        produccion = grupo[~grupo["es_rechazo"]]
+        fila = dict(fecha=fecha, rendimiento_total=total,
+                    diferencia_meta=total - referencia if referencia is not None else float("nan"),
+                    **partes, otros=float(otros / volumen * 100) if volumen > 0 else float("nan"),
+                    volumen_nominal_m3=float(produccion["volumen_nominal_m3"].sum()),
+                    largo_m=float(produccion["largo_m"].sum()), num_runs=grupo["run_id"].nunique(),
+                    volumen_dia_m3=volumen)
+        if cortes is not None:
+            fila["total_cortes"] = float(cortes.get(fecha, 0))
+        filas.append(fila)
+    return pd.DataFrame(filas, columns=columnas)
+
+
+def serie_diaria_rendimiento(df: pd.DataFrame) -> pd.DataFrame:
+    """Vista larga del resumen diario, con los mismos Total, Block y CTK."""
+    filas = []
+    for fila in resumen_diario(df).to_dict("records"):
+        contexto = {c: v for c, v in fila.items() if c not in {"rendimiento_total", "diferencia_meta", "total_cortes", "largo_m"}}
+        filas.append(dict(**contexto, serie="Total", valor=fila["rendimiento_total"]))
+        if fila["volumen_dia_m3"] > 0:
+            filas.extend(dict(**contexto, serie=etiqueta, valor=fila[campo])
+                         for campo, etiqueta in (("block", "Block"), ("ctk", "CTK")))
+    return pd.DataFrame(filas) if filas else pd.DataFrame(columns=["fecha", "serie", "valor"])
 
 
 def productos_por_asignacion(df: pd.DataFrame) -> pd.DataFrame:
